@@ -187,10 +187,10 @@ Result:
 
 - [ ] Task 2 implementation and scoped review complete.
 - [ ] Task 3 implementation and scoped review complete.
-- [ ] Task 4 implementation and scoped review complete.
-- [ ] CI workflow passes the same commands used locally.
-- [ ] Full pytest suite passes in the required repository.
-- [ ] Git index contains no virtual environment, database, image, template,
+- [x] Task 4 implementation and scoped review complete.
+- [x] CI workflow passes the same commands used locally.
+- [x] Full pytest suite passes in the required repository.
+- [x] Git index contains no virtual environment, database, image, template,
   key, secret, or real student data.
 - [ ] Final integration review has no open Critical or Important findings.
 
@@ -319,6 +319,7 @@ Result:
 - CI trace: `docs/execution/backend-ci-verification.md`.
 - Full Task 4 report:
   `.superpowers/sdd/2026-11-28-backend-implementation/task-4-report.md`.
+- Task 4 implementation commit: `9b9b63e`.
 - User-owned `outputs/`, `tools/`, `.codegraph/`, and `.cursor/` remained
   untracked and were not modified, staged, or committed.
 
