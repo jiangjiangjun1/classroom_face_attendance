@@ -109,6 +109,7 @@ def _add_student_state(app, class_id: int, student_id: int) -> None:
 def test_student_detail_exposes_state_without_biometric_content(
     app, logged_in_client
 ):
+    app.config["CONSENT_NOTICE_VERSION"] = "notice-v2"
     class_id = create_class(app, class_code="DETAIL-ONE", name="Alpha")
     student_id = create_student(
         app,
@@ -131,6 +132,27 @@ def test_student_detail_exposes_state_without_biometric_content(
         model_version="mock-v1",
         created_at=_timestamp(9),
     )
+    with app.app_context():
+        db.session.add(
+            AuditLog(
+                event_type="faces.template_activated",
+                actor_type="student",
+                actor_id=str(student_id),
+                resource_type="face_template",
+                resource_id=str(active_id),
+                result="success",
+                detail_json=json.dumps(
+                    {
+                        "model_version": "mock-v1",
+                        "tag": "TEMPLATE-AUDIT-TAG-SECRET",
+                        "embedding": [0.5] * 128,
+                        "image": "TEMPLATE-AUDIT-IMAGE-SECRET",
+                    }
+                ),
+                created_at=_timestamp(13),
+            )
+        )
+        db.session.commit()
 
     response = logged_in_client.get(
         f"/api/v1/classes/{class_id}/students/{student_id}"
@@ -161,6 +183,11 @@ def test_student_detail_exposes_state_without_biometric_content(
     ]
     assert data["timeline"] == [
         {
+            "event_type": "faces.template_activated",
+            "result": "success",
+            "created_at": "2026-11-29T13:00:00Z",
+        },
+        {
             "event_type": "privacy.consent_granted",
             "result": "success",
             "created_at": "2026-11-29T12:00:00Z",
@@ -171,6 +198,7 @@ def test_student_detail_exposes_state_without_biometric_content(
             "created_at": "2026-11-29T11:00:00Z",
         },
     ]
+    assert set(data["timeline"][0]) == {"event_type", "result", "created_at"}
     rendered = response.get_data(as_text=True).lower()
     for forbidden in ("encrypted_blob", "nonce", "tag", "embedding", "image"):
         assert forbidden not in rendered
@@ -180,6 +208,8 @@ def test_student_detail_exposes_state_without_biometric_content(
         "tag-secret",
         "audit-image-secret",
         "audit-tag-secret",
+        "template-audit-image-secret",
+        "template-audit-tag-secret",
     ):
         assert secret not in rendered
 
@@ -217,11 +247,12 @@ def test_student_detail_lists_only_current_teacher_active_classes(
                 ClassStudent(
                     class_id=inactive_id,
                     student_id=student_id,
-                    is_active=False,
                 ),
                 ClassStudent(class_id=other_class.id, student_id=student_id),
             ]
         )
+        inactive_class = db.session.get(ClassGroup, inactive_id)
+        inactive_class.is_active = False
         db.session.commit()
 
     response = logged_in_client.get(
@@ -250,6 +281,38 @@ def test_student_detail_ignores_revoked_consent(app, logged_in_client):
                 notice_version="notice-v1",
                 granted_at=_timestamp(9),
                 revoked_at=_timestamp(10),
+            )
+        )
+        db.session.commit()
+
+    response = logged_in_client.get(
+        f"/api/v1/classes/{class_id}/students/{student_id}"
+    )
+
+    assert response.status_code == 200
+    assert response.get_json()["data"]["consent"] == {
+        "granted": False,
+        "notice_version": None,
+    }
+
+
+def test_student_detail_ignores_outdated_consent_notice(
+    app, logged_in_client
+):
+    app.config["CONSENT_NOTICE_VERSION"] = "notice-v2"
+    class_id = create_class(app, class_code="DETAIL-CONSENT-OUTDATED")
+    student_id = create_student(
+        app,
+        class_id=class_id,
+        student_no="DETAIL-CONSENT-OUTDATED-1",
+        name="旧版告知学生",
+    )
+    with app.app_context():
+        db.session.add(
+            ConsentRecord(
+                student_id=student_id,
+                notice_version="notice-v1",
+                granted_at=_timestamp(9),
             )
         )
         db.session.commit()
@@ -296,6 +359,28 @@ def test_student_detail_hides_student_from_other_teacher(
     assert response.get_json()["message"] == "学生不在当前教师班级中"
 
 
+def test_student_detail_rejects_inactive_class(app, logged_in_client):
+    class_id = create_class(app, class_code="DETAIL-CLASS-DEACTIVATED")
+    student_id = create_student(
+        app,
+        class_id=class_id,
+        student_no="DETAIL-CLASS-DEACTIVATED-1",
+        name="停用班级学生",
+    )
+    with app.app_context():
+        class_group = db.session.get(ClassGroup, class_id)
+        class_group.is_active = False
+        db.session.commit()
+
+    response = logged_in_client.get(
+        f"/api/v1/classes/{class_id}/students/{student_id}"
+    )
+
+    assert response.status_code == 404
+    assert response.get_json()["code"] == 10004
+    assert response.get_json()["message"] == "学生不在当前教师班级中"
+
+
 def test_student_detail_rejects_inactive_membership(
     app, logged_in_client
 ):
@@ -324,7 +409,78 @@ def test_student_detail_rejects_inactive_membership(
     assert response.get_json()["message"] == "学生不在当前教师班级中"
 
 
+def test_student_detail_timeline_is_deterministically_limited(
+    app, logged_in_client
+):
+    class_id = create_class(app, class_code="DETAIL-TIMELINE-LIMIT")
+    student_id = create_student(
+        app,
+        class_id=class_id,
+        student_no="DETAIL-TIMELINE-LIMIT-1",
+        name="时间线学生",
+    )
+    template_id = _add_template(app, student_id, status="active")
+    with app.app_context():
+        db.session.add_all(
+            [
+                AuditLog(
+                    event_type="privacy.consent_granted",
+                    actor_type="student",
+                    actor_id=str(student_id),
+                    resource_type="student",
+                    resource_id=str(student_id),
+                    result="success",
+                    created_at=datetime(2026, 11, 29, 0, minute),
+                )
+                for minute in range(50)
+            ]
+        )
+        template_audit = AuditLog(
+            event_type="faces.template_activated",
+            actor_type="student",
+            actor_id=str(student_id),
+            resource_type="face_template",
+            resource_id=str(template_id),
+            result="success",
+            created_at=datetime(2026, 11, 29, 0, 50),
+        )
+        db.session.add(template_audit)
+        db.session.flush()
+        db.session.add(
+            AuditLog(
+                event_type="privacy.consent_granted",
+                actor_type="student",
+                actor_id=str(student_id),
+                resource_type="student",
+                resource_id=str(student_id),
+                result="success",
+                created_at=datetime(2026, 11, 29, 0, 50),
+            )
+        )
+        db.session.commit()
+
+    response = logged_in_client.get(
+        f"/api/v1/classes/{class_id}/students/{student_id}"
+    )
+
+    assert response.status_code == 200
+    timeline = response.get_json()["data"]["timeline"]
+    assert len(timeline) == 50
+    assert timeline[0] == {
+        "event_type": "privacy.consent_granted",
+        "result": "success",
+        "created_at": "2026-11-29T00:50:00Z",
+    }
+    assert timeline[1] == {
+        "event_type": "faces.template_activated",
+        "result": "success",
+        "created_at": "2026-11-29T00:50:00Z",
+    }
+    assert timeline[-1]["created_at"] == "2026-11-29T00:02:00Z"
+
+
 def test_roster_summaries_are_bulk_loaded(app, logged_in_client):
+    app.config["CONSENT_NOTICE_VERSION"] = "notice-current"
     class_id = create_class(app, class_code="ROSTER-SUMMARY")
     student_ids = [
         create_student(
@@ -352,6 +508,11 @@ def test_roster_summaries_are_bulk_loaded(app, logged_in_client):
                     notice_version="notice-revoked",
                     granted_at=_timestamp(9),
                     revoked_at=_timestamp(11),
+                ),
+                ConsentRecord(
+                    student_id=third_id,
+                    notice_version="notice-outdated",
+                    granted_at=_timestamp(10),
                 ),
             ]
         )

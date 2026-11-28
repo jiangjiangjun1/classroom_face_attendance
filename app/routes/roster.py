@@ -1,6 +1,6 @@
 from io import BytesIO
 
-from flask import Blueprint, g, request
+from flask import Blueprint, current_app, g, request
 from openpyxl import load_workbook
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
@@ -45,6 +45,7 @@ def _roster_summaries(
 ) -> tuple[set[int], set[int], dict[int, list[FaceTemplate]]]:
     if not student_ids:
         return set(), set(), {}
+    notice_version = str(current_app.config["CONSENT_NOTICE_VERSION"])
     identities = set(
         db.session.execute(
             db.select(WechatIdentity.student_id).where(
@@ -56,6 +57,7 @@ def _roster_summaries(
         db.session.execute(
             db.select(ConsentRecord.student_id).where(
                 ConsentRecord.student_id.in_(student_ids),
+                ConsentRecord.notice_version == notice_version,
                 ConsentRecord.revoked_at.is_(None),
             )
         ).scalars()

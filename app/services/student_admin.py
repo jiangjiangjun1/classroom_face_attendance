@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from flask import current_app
+from sqlalchemy import and_, or_
+
 from ..extensions import db
 from ..models import (
     AuditLog,
@@ -35,6 +38,7 @@ def _owned_student(
             ClassStudent.student_id == student_id,
             ClassStudent.is_active.is_(True),
             ClassGroup.teacher_id == teacher_id,
+            ClassGroup.is_active.is_(True),
         )
     ).scalar_one_or_none()
     if link is None:
@@ -47,13 +51,18 @@ def student_detail(
 ) -> dict:
     link = _owned_student(teacher_id, class_id, student_id)
     student = link.student
+    notice_version = str(current_app.config["CONSENT_NOTICE_VERSION"])
     identity = db.session.execute(
         db.select(WechatIdentity).filter_by(student_id=student.id)
     ).scalar_one_or_none()
     consent = (
         db.session.execute(
             db.select(ConsentRecord)
-            .filter_by(student_id=student.id, revoked_at=None)
+            .filter_by(
+                student_id=student.id,
+                notice_version=notice_version,
+                revoked_at=None,
+            )
             .order_by(ConsentRecord.granted_at.desc())
         )
         .scalars()
@@ -68,10 +77,25 @@ def student_detail(
         .scalars()
         .all()
     )
+    audit_resources = [
+        and_(
+            AuditLog.resource_type == "student",
+            AuditLog.resource_id == str(student.id),
+        )
+    ]
+    if templates:
+        audit_resources.append(
+            and_(
+                AuditLog.resource_type == "face_template",
+                AuditLog.resource_id.in_(
+                    [str(template.id) for template in templates]
+                ),
+            )
+        )
     audits = (
         db.session.execute(
             db.select(AuditLog)
-            .filter_by(resource_type="student", resource_id=str(student.id))
+            .filter(or_(*audit_resources))
             .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
             .limit(50)
         )
@@ -86,6 +110,7 @@ def student_detail(
                 ClassStudent.student_id == student.id,
                 ClassStudent.is_active.is_(True),
                 ClassGroup.teacher_id == teacher_id,
+                ClassGroup.is_active.is_(True),
             )
             .order_by(ClassGroup.name)
         )
