@@ -3,6 +3,7 @@ from __future__ import annotations
 from flask import Blueprint, current_app, g, request, session
 from sqlalchemy.exc import IntegrityError
 
+from ..audit import write_audit
 from ..extensions import db
 from ..models import (
     ClassStudent,
@@ -199,6 +200,17 @@ def grant_consent():
             granted_at=utcnow(),
         )
         db.session.add(record)
+        db.session.flush()
+        write_audit(
+            "privacy.consent_granted",
+            str(g.student.id),
+            "student",
+            str(g.student.id),
+            "success",
+            getattr(g, "request_id", None),
+            {"notice_version": notice_version},
+            actor_type="student",
+        )
         db.session.commit()
     return json_response(
         data={

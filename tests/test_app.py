@@ -40,6 +40,41 @@ def test_health_reports_model_configuration_without_exposing_path(app):
     assert missing_path not in response.get_data(as_text=True)
 
 
+def test_health_probes_cached_model_readiness_without_exposing_failure(
+    app,
+):
+    from app.services.face import ModelUnavailableError
+
+    class BrokenReadinessEngine:
+        model_version = "broken-v1"
+
+        def __init__(self):
+            self.probes = 0
+
+        def warmup(self):
+            self.probes += 1
+            raise ModelUnavailableError(
+                "/private/path/should-not-leak.pt is corrupt"
+            )
+
+    engine = BrokenReadinessEngine()
+    app.config.update(
+        FACE_ENGINE="mobilenet",
+        FACE_ENGINE_INSTANCE=engine,
+        FACE_MODEL_WEIGHTS="/private/path/should-not-leak.pt",
+    )
+
+    response = app.test_client().get("/api/v1/health")
+
+    assert response.status_code == 200
+    data = response.get_json()["data"]
+    assert data["status"] == "degraded"
+    assert data["checks"]["face_model"]["configured"] is False
+    assert data["checks"]["face_model"]["status"] == "unconfigured"
+    assert engine.probes == 1
+    assert "/private/path" not in response.get_data(as_text=True)
+
+
 def test_health_reports_database_unavailability():
     from app import create_app
     from app.config import Config

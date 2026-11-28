@@ -15,7 +15,7 @@ from .extensions import db
 from .responses import json_response
 
 
-_SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
 def create_app(config: dict | None = None) -> Flask:
@@ -94,7 +94,10 @@ def create_app(config: dict | None = None) -> Flask:
 
     @app.errorhandler(HTTPException)
     def handle_http_error(error: HTTPException):
-        if error.code == 413 and request.path == "/api/v1/checkin":
+        if error.code == 413 and request.path in {
+            "/api/v1/checkin",
+            "/api/v1/faces/enroll",
+        }:
             code = 40001
             message = "图片不能超过 5 MB"
         else:
@@ -114,7 +117,7 @@ def create_app(config: dict | None = None) -> Flask:
         if snapshot["status"] == "unavailable":
             return json_response(
                 50001,
-                "数据库暂不可用",
+                "数据库或迁移暂不可用",
                 data=snapshot,
                 http_status=503,
             )

@@ -128,6 +128,7 @@ def import_roster(class_id: int):
         if existing_link:
             if not existing_link.is_active:
                 existing_link.is_active = True
+                existing_link.inactive_at = None
                 imported += 1
             else:
                 skipped += 1

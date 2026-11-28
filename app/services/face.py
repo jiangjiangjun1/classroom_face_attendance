@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import threading
 import warnings
 from abc import ABC, abstractmethod
 from io import BytesIO
@@ -10,6 +11,8 @@ from pathlib import Path
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_IMAGE_DIMENSION = 4096
+_ENGINE_CACHE: dict[tuple[str, str, str], FaceEngine] = {}
+_ENGINE_CACHE_LOCK = threading.RLock()
 
 
 class FaceValidationError(ValueError):
@@ -103,10 +106,18 @@ class MobileNetFaceEngine(FaceEngine):
         self.weights_path = Path(weights_path)
         self.model_version = model_version
         self._model = None
+        self._load_lock = threading.RLock()
 
     def _load_model(self):
-        if self._model is not None:
+        with self._load_lock:
+            if self._model is not None:
+                return self._model
+            loaded = self._load_model_impl()
+            if self._model is None:
+                self._model = loaded
             return self._model
+
+    def _load_model_impl(self):
         if not self.weights_path.is_file():
             raise ModelUnavailableError(
                 f"MobileNetV2 weights are unavailable: {self.weights_path}"
@@ -135,6 +146,9 @@ class MobileNetFaceEngine(FaceEngine):
             raise ModelUnavailableError(
                 "MobileNetV2 weights could not be loaded"
             ) from exc
+
+    def warmup(self) -> None:
+        self._load_model()
 
     def extract(self, image_bytes: bytes) -> list[float]:
         torch, model = self._load_model()
@@ -173,14 +187,27 @@ def create_face_engine(config):
         )
         if not allow_mock:
             raise RuntimeError("mock face engine is restricted to tests or local demo")
-        return MockFaceEngine(
-            model_version=config.get("FACE_MODEL_VERSION", "mock-v1")
-        )
+        model_version = str(config.get("FACE_MODEL_VERSION", "mock-v1"))
+        cache_key = ("mock", model_version, "")
+        with _ENGINE_CACHE_LOCK:
+            if cache_key not in _ENGINE_CACHE:
+                _ENGINE_CACHE[cache_key] = MockFaceEngine(
+                    model_version=model_version
+                )
+            return _ENGINE_CACHE[cache_key]
     if engine_name == "mobilenet":
-        return MobileNetFaceEngine(
-            weights_path=config.get("FACE_MODEL_WEIGHTS"),
-            model_version=config.get(
+        weights_path = str(config.get("FACE_MODEL_WEIGHTS") or "")
+        model_version = str(
+            config.get(
                 "FACE_MODEL_VERSION", "mobilenetv2-face-128-v1"
-            ),
+            )
         )
+        cache_key = ("mobilenet", model_version, weights_path)
+        with _ENGINE_CACHE_LOCK:
+            if cache_key not in _ENGINE_CACHE:
+                _ENGINE_CACHE[cache_key] = MobileNetFaceEngine(
+                    weights_path=weights_path or None,
+                    model_version=model_version,
+                )
+            return _ENGINE_CACHE[cache_key]
     raise RuntimeError(f"unknown face engine: {engine_name}")

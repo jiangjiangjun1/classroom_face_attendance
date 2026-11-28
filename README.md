@@ -61,14 +61,15 @@ Run verification:
 cp .env.example .env
 # Fill every placeholder in .env. Generate independent random keys.
 docker compose build
+docker compose run --rm backend python -m scripts.bootstrap
 docker compose up -d
 ```
 
-The container runs Gunicorn on Linux and listens on port `8000`. Python code,
-documentation, and entrypoints are baked into the image. Secrets come from the
-environment, the SQLite database comes from `./instance`, and model weights are
-mounted read-only from `./models/weights`. None of those assets are copied into
-the image.
+The container runs Gunicorn on Linux and listens on port `8000`. Application
+code, documentation, migrations, and deployment scripts are baked into the
+image. Secrets come from the environment, SQLite data is stored in the named
+`attendance-data` volume, and model weights are mounted read-only from
+`./models/weights`. None of those assets are copied into the image.
 
 See [docs/API.md](docs/API.md) and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 

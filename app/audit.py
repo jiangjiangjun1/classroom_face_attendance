@@ -59,6 +59,7 @@ _SENSITIVE_KEY_PARTS = (
     "secret",
 )
 _BASE64_VALUE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
+_SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
 def _normalized_key(key: Any) -> str:
@@ -168,7 +169,10 @@ def write_audit(
 
     safe_detail = redact_sensitive(detail)
     effective_request_id = request_id if request_id is not None else _request_id()
-    if not effective_request_id:
+    if (
+        not effective_request_id
+        or not _SAFE_REQUEST_ID.fullmatch(str(effective_request_id))
+    ):
         effective_request_id = f"internal-{uuid.uuid4().hex}"
 
     audit = AuditLog(
@@ -178,7 +182,7 @@ def write_audit(
         resource_type=str(resource_type)[:80],
         resource_id=str(resource_id)[:80],
         result=str(result)[:40],
-        request_id=str(effective_request_id)[:64],
+        request_id=str(effective_request_id),
         detail_json=(
             json.dumps(
                 safe_detail,

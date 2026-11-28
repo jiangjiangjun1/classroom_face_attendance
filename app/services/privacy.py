@@ -5,6 +5,7 @@ from sqlalchemy import delete
 from ..audit import write_audit
 from ..extensions import db
 from ..models import (
+    ClassStudent,
     ConsentRecord,
     EnrollmentToken,
     FaceTemplate,
@@ -107,6 +108,13 @@ def revoke_consent_and_delete(student_id: int, *, commit: bool = True) -> None:
     student.status = "removed"
     student.student_no = f"deleted-{student.id}"
     student.name = "已删除学生"
+    memberships = db.session.execute(
+        db.select(ClassStudent).filter_by(student_id=student.id)
+    ).scalars().all()
+    for membership in memberships:
+        membership.is_active = False
+        if membership.inactive_at is None:
+            membership.inactive_at = now
 
     write_audit(
         "privacy.consent_revoked",
@@ -138,6 +146,7 @@ def revoke_consent_and_delete(student_id: int, *, commit: bool = True) -> None:
         {
             "identities_deleted": int(identity_count),
             "enrollment_tokens_deleted": int(token_count),
+            "memberships_deactivated": len(memberships),
         },
         actor_type="student",
     )

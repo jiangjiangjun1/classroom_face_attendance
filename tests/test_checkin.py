@@ -722,6 +722,65 @@ def test_precondition_change_during_inference_prevents_attendance_record(
         assert db.session.execute(db.select(AttendanceRecord)).all() == []
 
 
+def test_revocation_during_failed_inference_prevents_attempt_persistence(
+    tmp_path,
+):
+    app, _, public_id, student_id = _file_backed_checkin_app(
+        tmp_path, prefix="CHECK-FAIL-REVOKE"
+    )
+    create_encrypted_template(
+        app,
+        student_id=student_id,
+        image_bytes=make_test_image("enrolled mismatch baseline"),
+    )
+    engine = BlockingEngine()
+    app.config["FACE_ENGINE_INSTANCE"] = engine
+    results = []
+    failures = []
+
+    def worker() -> None:
+        try:
+            with app.app_context():
+                student = db.session.get(Student, student_id)
+                task = db.session.execute(
+                    db.select(AttendanceTask).filter_by(public_id=public_id)
+                ).scalar_one()
+                results.append(
+                    check_in(
+                        student,
+                        task,
+                        make_test_image("different mismatch candidate"),
+                        "failed-revocation-key",
+                    )
+                )
+        except Exception as exc:  # pragma: no cover - surfaced below
+            failures.append(exc)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    assert engine.started.wait(timeout=10)
+    try:
+        with app.app_context():
+            consent = db.session.execute(db.select(ConsentRecord)).scalar_one()
+            consent.revoked_at = utcnow()
+            db.session.commit()
+    finally:
+        engine.release.set()
+    thread.join(timeout=10)
+
+    assert not thread.is_alive()
+    assert failures == []
+    assert results[0].code == 30006
+    assert results[0].similarity is None
+    with app.app_context():
+        assert db.session.execute(db.select(AttendanceAttempt)).all() == []
+        idempotency = db.session.execute(
+            db.select(AttendanceIdempotency)
+        ).scalar_one()
+        assert idempotency.state == "complete"
+        assert idempotency.similarity is None
+
+
 def test_precondition_failure_replays_exactly_without_second_inference(
     tmp_path,
 ):

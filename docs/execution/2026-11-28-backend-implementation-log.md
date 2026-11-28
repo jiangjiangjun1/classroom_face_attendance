@@ -265,6 +265,34 @@ Status: complete.
 - User-owned `outputs/`, `tools/`, `.codegraph/`, and `.cursor/` remained
   untracked and were not modified, staged, or committed.
 
+### 2026-11-28: Final integration review fix
+
+Status: complete with Docker registry environmental blocker.
+
+- Enrollment and failed-attempt REDs were `2 failed` and `1 failed`; the former
+  reproduced consent revocation producing an active template and token reuse,
+  while the latter persisted a mismatch attempt after revocation.
+- Atomic `BEGIN IMMEDIATE` revalidation now protects enrollment and failed
+  attempt persistence. Enrollment tokens use `used_at IS NULL` and unexpired
+  conditional compare-and-set.
+- Membership deletion now records `inactive_at`; historical task rosters remain
+  visible and future task rosters exclude the deleted student.
+- Health checks all current tables/columns and returns `503` for empty or partial
+  schemas. Fresh schema/teacher bootstrap commands, model-load warmup, process
+  engine caching, and container health status parsing were added.
+- Sensitive operation audits, 64-character request-ID consistency, safe Gunicorn
+  logging, enrollment `413` mapping, named SQLite volume, image runtime assets,
+  and deployment-smoke CI are covered.
+- Final full suite: `125 passed in 40.36s`.
+- Three critical race tests passed three consecutive focused runs.
+- Fresh bootstrap/Gunicorn smoke: `health=healthy login=ok`.
+- Compose config, Gunicorn config, CI YAML, compilation, `pip check`, and
+  incremental migration checks passed.
+- Docker build stopped before base-image pull due Docker Hub token resolution
+  timeout; the CI job remains for registry-capable execution.
+- Full fix report:
+  `.superpowers/sdd/2026-11-28-backend-implementation/final-integration-fix-report.md`.
+
 ### 2026-11-28: Task 4 privacy, audit, operations, and full verification
 
 Status: complete with documented operational concerns.

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from time import monotonic, sleep
 
 from flask import current_app, g
-from sqlalchemy import or_, update
+from sqlalchemy import and_, or_, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ..audit import write_audit
@@ -341,6 +341,9 @@ def _persist_failed_attempt(
     claim: IdempotencyClaim,
     task_id: int,
     student_id: int,
+    notice_version: str,
+    model_version: str,
+    template_ids: list[int],
     status: str,
     error_code: int,
     similarity: float | None,
@@ -373,10 +376,24 @@ def _persist_failed_attempt(
                 http_status=500,
                 request_id=request_id,
             )
+        now = utcnow()
+        precondition_result = _final_precondition_result(
+            task_id=task_id,
+            student_id=student_id,
+            idempotency_key=request_id,
+            notice_version=notice_version,
+            model_version=model_version,
+            template_ids=template_ids,
+            now=now,
+        )
+        if precondition_result is not None:
+            _complete_idempotency(row, precondition_result)
+            db.session.commit()
+            return precondition_result
         attempt = AttendanceAttempt(
             task_id=task_id,
             student_id=student_id,
-            attempted_at=utcnow(),
+            attempted_at=now,
             result_status=status,
             error_code=error_code,
             similarity=similarity,
@@ -792,6 +809,9 @@ def check_in(
             claim=claim,
             task_id=task_id,
             student_id=student_id,
+            notice_version=notice_version,
+            model_version=engine.model_version,
+            template_ids=template_ids,
             status="recognition_failed",
             error_code=30003,
             similarity=None,
@@ -802,6 +822,9 @@ def check_in(
             claim=claim,
             task_id=task_id,
             student_id=student_id,
+            notice_version=notice_version,
+            model_version=engine.model_version,
+            template_ids=template_ids,
             status="recognition_failed",
             error_code=50001,
             similarity=None,
@@ -818,6 +841,9 @@ def check_in(
             claim=claim,
             task_id=task_id,
             student_id=student_id,
+            notice_version=notice_version,
+            model_version=engine.model_version,
+            template_ids=template_ids,
             status="recognition_failed",
             error_code=30005,
             similarity=similarity,
@@ -861,7 +887,13 @@ def _attendance_rows_for_students(
         .join(Student, Student.id == ClassStudent.student_id)
         .filter(
             ClassStudent.class_id == task.class_id,
-            ClassStudent.is_active.is_(True),
+            or_(
+                ClassStudent.is_active.is_(True),
+                and_(
+                    ClassStudent.inactive_at.is_not(None),
+                    task.created_at < ClassStudent.inactive_at,
+                ),
+            ),
         )
     )
     if student_ids is not None:

@@ -4,6 +4,7 @@ from datetime import timedelta
 
 from flask import Blueprint, current_app, g, request
 
+from ..audit import write_audit
 from ..extensions import db
 from ..models import ClassGroup, ClassStudent, Student, utcnow
 from ..responses import json_response
@@ -48,6 +49,18 @@ def create_enrollment_token():
         return json_response(10004, "学生不在当前教师班级中", http_status=404)
 
     raw_token = issue_enrollment_token(str(student.id), commit=False)
+    write_audit(
+        "enrollment.token_issued",
+        str(g.teacher.id),
+        "student",
+        str(student.id),
+        "success",
+        getattr(g, "request_id", None),
+        {"expires_seconds": int(
+            current_app.config.get("ENROLLMENT_TOKEN_TTL_SECONDS", 600)
+        )},
+        actor_type="teacher",
+    )
     db.session.commit()
     ttl = int(current_app.config.get("ENROLLMENT_TOKEN_TTL_SECONDS", 600))
     return json_response(

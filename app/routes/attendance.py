@@ -4,6 +4,7 @@ from io import BytesIO
 
 from flask import Blueprint, g, request, send_file
 
+from ..audit import write_audit
 from ..extensions import db
 from ..models import AttendanceTask
 from ..exporter import export_attendance
@@ -90,6 +91,17 @@ def task_attendance(task_id: int):
     if task is None:
         return json_response(10004, "任务不存在", http_status=404)
     rows = attendance_rows(task.id)
+    write_audit(
+        "attendance.results_viewed",
+        str(g.teacher.id),
+        "attendance_task",
+        str(task.id),
+        "success",
+        getattr(g, "request_id", None),
+        {"row_count": len(rows)},
+        actor_type="teacher",
+    )
+    db.session.commit()
     return json_response(
         data={
             "task": {
@@ -140,6 +152,17 @@ def export_task_attendance(task_id: int):
     if task is None:
         return json_response(10004, "任务不存在", http_status=404)
     payload = export_attendance(task.id)
+    write_audit(
+        "attendance.exported",
+        str(g.teacher.id),
+        "attendance_task",
+        str(task.id),
+        "success",
+        getattr(g, "request_id", None),
+        {"format": "xlsx"},
+        actor_type="teacher",
+    )
+    db.session.commit()
     return send_file(
         BytesIO(payload),
         mimetype=(

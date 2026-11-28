@@ -70,6 +70,7 @@ class ClassStudent(db.Model):
         db.Integer, db.ForeignKey("student.id"), nullable=False, index=True
     )
     is_active = db.Column(db.Boolean, nullable=False, default=True)
+    inactive_at = db.Column(db.DateTime(timezone=True))
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
 
     class_group = db.relationship("ClassGroup")

@@ -11,6 +11,9 @@ WORKDIR /app
 
 COPY pyproject.toml ./
 COPY app ./app
+COPY migrations ./migrations
+COPY docs ./docs
+COPY scripts ./scripts
 COPY wsgi.py ./
 
 RUN python -m pip install --upgrade pip \
@@ -29,6 +32,6 @@ USER app
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"
+    CMD ["python", "/app/scripts/healthcheck.py"]
 
-CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "1", "--threads", "4", "--timeout", "120", "--access-logfile", "-", "--error-logfile", "-", "wsgi:app"]
+CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "1", "--threads", "4", "--timeout", "120", "--error-logfile", "-", "wsgi:app"]

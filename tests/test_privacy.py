@@ -25,12 +25,14 @@ from app.models import (
     utcnow,
 )
 from app.security import hash_password
+from app.services.attendance import attendance_rows
 from app.services.privacy import revoke_consent_and_delete
 from tests.attendance_helpers import (
     bind_student_client,
     configure_attendance_services,
     create_class,
     create_student,
+    create_task,
     enroll,
     grant_consent,
     issue_token,
@@ -174,6 +176,34 @@ def test_revoke_consent_and_delete_anonymizes_without_breaking_history(
         for audit in audits:
             assert audit.request_id
             assert audit.actor_id == str(student_id)
+
+
+def test_deleted_student_stays_in_past_roster_but_not_future_tasks(
+    app, logged_in_client
+):
+    class_id, student_id, _ = _bound_enrolled_student(
+        app, logged_in_client, "ROSTER-LIFECYCLE"
+    )
+    past_task_id, _ = create_task(
+        app, class_id=class_id, course_name="删除前任务"
+    )
+
+    with app.app_context():
+        revoke_consent_and_delete(student_id)
+
+    future_task_id, _ = create_task(
+        app, class_id=class_id, course_name="删除后任务"
+    )
+    with app.app_context():
+        membership = db.session.execute(
+            db.select(ClassStudent).filter_by(student_id=student_id)
+        ).scalar_one()
+        assert membership.is_active is False
+        assert membership.inactive_at is not None
+        assert [row["student_id"] for row in attendance_rows(past_task_id)] == [
+            student_id
+        ]
+        assert attendance_rows(future_task_id) == []
 
 
 def test_privacy_request_is_idempotent_and_hides_biometric_plaintext(

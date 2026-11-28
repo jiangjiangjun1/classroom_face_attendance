@@ -274,3 +274,39 @@ Compose/YAML validation:
   performance, or weight-loading claim is made.
 - SQLite remains a single-writer deployment. The production topology uses one
   Gunicorn worker with multiple threads and documents the scaling boundary.
+
+## Final integration review fix
+
+Status: complete with the Docker registry environmental blocker documented in
+`final-integration-fix-report.md`.
+
+Strict TDD RED/GREEN evidence:
+
+- Enrollment lifecycle and token CAS RED: `2 failed in 1.75s`; consent
+  revocation during inference returned HTTP `200`, and two synchronized token
+  consumers both returned success. GREEN after atomic precondition revalidation
+  and conditional token consumption: `17 passed in 6.04s`.
+- Failed-recognition revocation RED: `1 failed in 0.85s`; observed `30005` with
+  persisted similarity instead of `30006`. GREEN: `4 passed in 1.93s`.
+- Deleted-student roster lifecycle RED: `1 failed in 1.00s`; membership remained
+  active. GREEN with `inactive_at` and task-time filtering: `10 passed in 3.85s`.
+- Empty/partial schema health RED: both returned HTTP `200`. Bootstrap RED:
+  module absent. GREEN: `3 passed in 3.04s`; final deployment tests:
+  `5 passed in 4.72s`.
+- Engine cache/health readiness RED: duplicate engines, zero readiness probes,
+  and absent container health helper. GREEN: `3 passed in 0.63s`.
+- Audit/request-ID/enrollment-413 RED: wrong `10001` code, unchanged 80-character
+  request ID, and missing audit events. GREEN: `6 passed in 2.53s`.
+
+Final verification:
+
+```text
+.venv/bin/python -m pytest -q
+125 passed in 40.36s
+```
+
+The three Critical/race regressions passed three consecutive focused runs.
+Fresh bootstrap plus Gunicorn health/login passed locally. Compose, Gunicorn
+config, incremental migrations, compilation, `pip check`, and `git diff --check`
+passed. Docker image build was blocked before the base-image pull by Docker Hub
+token resolution timeout; the CI deployment-smoke job remains in place.
