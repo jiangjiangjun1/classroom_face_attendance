@@ -194,3 +194,48 @@ Result:
   key, secret, or real student data.
 - [ ] Final integration review has no open Critical or Important findings.
 
+### 2026-11-28: Task 3 implementation and verification
+
+Status: complete with documented operational concerns.
+
+- Implemented teacher-owned task creation/listing, non-enumerable public task IDs,
+  QR payloads, authenticated student task lookup, server-time task states, ordered
+  check-in, idempotent duplicate handling, failed-attempt retention, full-roster
+  dynamic results, append-only manual correction, and XLSX export.
+- Added SQLite WAL mode and a 30-second busy timeout to the shared connection hook.
+- TDD RED evidence included missing `app.services.attendance`, missing
+  `CheckInResult`/`adjust_attendance`, missing `app.exporter`, an undefined
+  `ManualAdjustment` import, incorrect duplicate request-ID mapping, a static
+  public personal status, and SQLite defaulting to `delete` journal mode.
+- Concurrency coverage submits twenty check-ins concurrently with both distinct
+  and identical idempotency keys; each case produces exactly one success record.
+- Tests use the existing mock face engine and make no model-accuracy claim.
+- Task 3 implementation commit: `4aac1fd48ef5dd901cdf6caf9bbdab41398c4def`.
+- Focused verification:
+
+```text
+.venv/bin/python -m pytest -q tests/test_tasks.py tests/test_checkin.py tests/test_results.py tests/test_export.py
+```
+
+Result:
+
+```text
+30 passed in 8.86s
+```
+
+- Full verification:
+
+```text
+.venv/bin/python -m pytest -q
+```
+
+Result:
+
+```text
+76 passed in 19.04s
+```
+
+- `compileall` and `git diff --check` passed.
+- User-owned `outputs/`, `tools/`, `.codegraph/`, and `.cursor/` remained
+  untracked and were not staged or committed.
+
