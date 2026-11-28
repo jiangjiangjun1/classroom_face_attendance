@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import secrets
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from time import monotonic, sleep
 
 from flask import current_app, g
+from sqlalchemy import or_, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ..extensions import db
@@ -54,6 +56,12 @@ class AttendanceOperationError(ValueError):
         self.code = code
         self.message = message
         self.http_status = http_status
+
+
+@dataclass(frozen=True)
+class IdempotencyClaim:
+    id: int
+    lease_token: str
 
 
 def _utc_naive(value: datetime) -> datetime:
@@ -162,6 +170,46 @@ def _idempotency_result(
     )
 
 
+def _lease_is_expired(row: AttendanceIdempotency, now: datetime) -> bool:
+    return row.lease_expires_at is None or row.lease_expires_at <= now
+
+
+def _takeover_stale_claim(
+    row: AttendanceIdempotency,
+) -> IdempotencyClaim | None:
+    if row.state != "pending":
+        return None
+    now = utcnow()
+    lease_token = secrets.token_hex(16)
+    lease_seconds = float(
+        current_app.config.get("IDEMPOTENCY_LEASE_SECONDS", 60)
+    )
+    statement = (
+        update(AttendanceIdempotency)
+        .where(
+            AttendanceIdempotency.id == row.id,
+            AttendanceIdempotency.state == "pending",
+            or_(
+                AttendanceIdempotency.lease_expires_at.is_(None),
+                AttendanceIdempotency.lease_expires_at <= now,
+            ),
+        )
+        .values(
+            lease_token=lease_token,
+            lease_expires_at=now + timedelta(seconds=lease_seconds),
+        )
+    )
+    try:
+        updated = db.session.execute(statement)
+        db.session.commit()
+        if updated.rowcount == 1:
+            return IdempotencyClaim(row.id, lease_token)
+        return None
+    except SQLAlchemyError:
+        db.session.rollback()
+        return None
+
+
 def _wait_for_idempotency(
     task_id: int, student_id: int, idempotency_key: str
 ) -> CheckInResult:
@@ -169,6 +217,17 @@ def _wait_for_idempotency(
     deadline = monotonic() + timeout
     while True:
         row = _idempotency_row(task_id, student_id, idempotency_key)
+        if row is not None and row.state == "pending":
+            expired = _lease_is_expired(row, utcnow())
+            db.session.rollback()
+            if expired:
+                return CheckInResult(
+                    20006,
+                    "签到请求仍在处理中",
+                    "processing",
+                    http_status=409,
+                    request_id=idempotency_key,
+                )
         result = _idempotency_result(row) if row is not None else None
         db.session.rollback()
         if result is not None:
@@ -186,21 +245,32 @@ def _wait_for_idempotency(
 
 def _claim_idempotency(
     task_id: int, student_id: int, idempotency_key: str
-) -> tuple[int | None, CheckInResult | None]:
+) -> tuple[IdempotencyClaim | None, CheckInResult | None]:
+    lease_token = secrets.token_hex(16)
+    lease_seconds = float(
+        current_app.config.get("IDEMPOTENCY_LEASE_SECONDS", 60)
+    )
     row = AttendanceIdempotency(
         task_id=task_id,
         student_id=student_id,
         idempotency_key=idempotency_key,
         state="pending",
+        lease_token=lease_token,
+        lease_expires_at=utcnow() + timedelta(seconds=lease_seconds),
     )
     db.session.add(row)
     try:
         db.session.flush()
         row_id = row.id
         db.session.commit()
-        return row_id, None
+        return IdempotencyClaim(row_id, lease_token), None
     except IntegrityError:
         db.session.rollback()
+        row = _idempotency_row(task_id, student_id, idempotency_key)
+        if row is not None:
+            claim = _takeover_stale_claim(row)
+            if claim is not None:
+                return claim, None
         return (
             None,
             _wait_for_idempotency(task_id, student_id, idempotency_key),
@@ -224,22 +294,33 @@ def _complete_idempotency(
     row.similarity = result.similarity
     row.model_version = result.model_version
     row.source = result.source
+    row.lease_token = None
+    row.lease_expires_at = None
     row.completed_at = utcnow()
 
 
+def _claim_is_owned(
+    row: AttendanceIdempotency | None, claim: IdempotencyClaim
+) -> bool:
+    return bool(
+        row is not None
+        and row.state == "pending"
+        and row.lease_token
+        and secrets.compare_digest(row.lease_token, claim.lease_token)
+    )
+
+
 def _finish_without_attempt(
-    idempotency_id: int, result: CheckInResult
+    claim: IdempotencyClaim, result: CheckInResult
 ) -> CheckInResult:
     try:
-        row = db.session.get(AttendanceIdempotency, idempotency_id)
-        if row is None:
+        _begin_immediate()
+        row = db.session.get(AttendanceIdempotency, claim.id)
+        if not _claim_is_owned(row, claim):
+            lost_result = _idempotency_result(row) if row is not None else None
             db.session.rollback()
-            return CheckInResult(
-                50002,
-                "服务器内部错误",
-                "error",
-                http_status=500,
-                request_id=result.request_id,
+            return lost_result or CheckInResult(
+                50002, "服务器内部错误", "error", http_status=500
             )
         _complete_idempotency(row, result)
         db.session.commit()
@@ -257,7 +338,7 @@ def _finish_without_attempt(
 
 def _persist_failed_attempt(
     *,
-    idempotency_id: int,
+    claim: IdempotencyClaim,
     task_id: int,
     student_id: int,
     status: str,
@@ -280,6 +361,18 @@ def _persist_failed_attempt(
         request_id=request_id,
     )
     try:
+        _begin_immediate()
+        row = db.session.get(AttendanceIdempotency, claim.id)
+        if not _claim_is_owned(row, claim):
+            lost_result = _idempotency_result(row) if row is not None else None
+            db.session.rollback()
+            return lost_result or CheckInResult(
+                50002,
+                "服务器内部错误",
+                "error",
+                http_status=500,
+                request_id=request_id,
+            )
         attempt = AttendanceAttempt(
             task_id=task_id,
             student_id=student_id,
@@ -291,16 +384,6 @@ def _persist_failed_attempt(
         )
         db.session.add(attempt)
         db.session.flush()
-        row = db.session.get(AttendanceIdempotency, idempotency_id)
-        if row is None:
-            db.session.rollback()
-            return CheckInResult(
-                50002,
-                "服务器内部错误",
-                "error",
-                http_status=500,
-                request_id=request_id,
-            )
         _complete_idempotency(row, result, attempt_id=attempt.id)
         db.session.commit()
         return result
@@ -327,6 +410,7 @@ def _final_precondition_result(
     *,
     task_id: int,
     student_id: int,
+    idempotency_key: str,
     notice_version: str,
     model_version: str,
     template_ids: list[int],
@@ -334,14 +418,38 @@ def _final_precondition_result(
 ) -> CheckInResult | None:
     task = db.session.get(AttendanceTask, task_id)
     if task is None:
-        return CheckInResult(20003, "任务已取消", "cancelled", http_status=409)
+        return CheckInResult(
+            20003,
+            "任务已取消",
+            "cancelled",
+            http_status=409,
+            request_id=idempotency_key,
+        )
     state = task_state(task, now)
     if state == "scheduled":
-        return CheckInResult(20001, "任务未开始", state, http_status=409)
+        return CheckInResult(
+            20001,
+            "任务未开始",
+            state,
+            http_status=409,
+            request_id=idempotency_key,
+        )
     if state == "closed":
-        return CheckInResult(20002, "任务已结束", state, http_status=409)
+        return CheckInResult(
+            20002,
+            "任务已结束",
+            state,
+            http_status=409,
+            request_id=idempotency_key,
+        )
     if state == "cancelled":
-        return CheckInResult(20003, "任务已取消", state, http_status=409)
+        return CheckInResult(
+            20003,
+            "任务已取消",
+            state,
+            http_status=409,
+            request_id=idempotency_key,
+        )
 
     roster_link = db.session.execute(
         db.select(ClassStudent.id).filter_by(
@@ -352,7 +460,11 @@ def _final_precondition_result(
     ).scalar_one_or_none()
     if roster_link is None:
         return CheckInResult(
-            20004, "不在考勤范围", "not_in_roster", http_status=403
+            20004,
+            "不在考勤范围",
+            "not_in_roster",
+            http_status=403,
+            request_id=idempotency_key,
         )
 
     consent = db.session.execute(
@@ -369,6 +481,7 @@ def _final_precondition_result(
             "未同意人脸处理",
             "consent_missing",
             http_status=409,
+            request_id=idempotency_key,
         )
 
     active_template = db.session.execute(
@@ -386,13 +499,14 @@ def _final_precondition_result(
             "无有效人脸模板",
             "template_unavailable",
             http_status=409,
+            request_id=idempotency_key,
         )
     return None
 
 
 def _write_success(
     *,
-    idempotency_id: int,
+    claim: IdempotencyClaim,
     task_id: int,
     student_id: int,
     idempotency_key: str,
@@ -403,25 +517,27 @@ def _write_success(
 ) -> CheckInResult:
     try:
         _begin_immediate()
-        now = utcnow()
-        precondition_result = _final_precondition_result(
-            task_id=task_id,
-            student_id=student_id,
-            notice_version=notice_version,
-            model_version=model_version,
-            template_ids=template_ids,
-            now=now,
-        )
-        row = db.session.get(AttendanceIdempotency, idempotency_id)
-        if row is None:
+        row = db.session.get(AttendanceIdempotency, claim.id)
+        if not _claim_is_owned(row, claim):
+            lost_result = _idempotency_result(row) if row is not None else None
             db.session.rollback()
-            return CheckInResult(
+            return lost_result or CheckInResult(
                 50002,
                 "服务器内部错误",
                 "error",
                 http_status=500,
                 request_id=idempotency_key,
             )
+        now = utcnow()
+        precondition_result = _final_precondition_result(
+            task_id=task_id,
+            student_id=student_id,
+            idempotency_key=idempotency_key,
+            notice_version=notice_version,
+            model_version=model_version,
+            template_ids=template_ids,
+            now=now,
+        )
         if precondition_result is not None:
             _complete_idempotency(row, precondition_result)
             db.session.commit()
@@ -487,7 +603,7 @@ def _write_success(
         db.session.rollback()
         existing = _try_existing_record(task_id, student_id, idempotency_key)
         if existing is not None:
-            return _finish_without_attempt(idempotency_id, existing)
+            return _finish_without_attempt(claim, existing)
         return CheckInResult(
             50002,
             "服务器内部错误",
@@ -498,7 +614,7 @@ def _write_success(
     except SQLAlchemyError:
         db.session.rollback()
         return _finish_without_attempt(
-            idempotency_id,
+            claim,
             CheckInResult(
                 50002,
                 "服务器内部错误",
@@ -525,7 +641,9 @@ def check_in(
         if prior_result is not None:
             db.session.rollback()
             return prior_result
-        return _wait_for_idempotency(task_id, student_id, idempotency_key)
+        if not _lease_is_expired(prior_idempotency, utcnow()):
+            return _wait_for_idempotency(task_id, student_id, idempotency_key)
+        db.session.rollback()
 
     now = utcnow()
     state = task_state(task, now)
@@ -620,12 +738,12 @@ def check_in(
     template_ids = [template.id for template in compatible_templates]
     # End the read transaction before potentially slow model inference.
     db.session.rollback()
-    idempotency_id, claimed_result = _claim_idempotency(
+    claim, claimed_result = _claim_idempotency(
         task_id, student_id, idempotency_key
     )
     if claimed_result is not None:
         return claimed_result
-    assert idempotency_id is not None
+    assert claim is not None
 
     try:
         cipher = TemplateCipher(
@@ -648,7 +766,7 @@ def check_in(
             )
     except (TemplateDecryptionError, KeyError, TypeError, ValueError):
         return _finish_without_attempt(
-            idempotency_id,
+            claim,
             CheckInResult(
                 30004,
                 "无有效人脸模板",
@@ -662,7 +780,7 @@ def check_in(
         candidate = normalize_embedding(engine.extract(image_bytes))
     except FaceValidationError:
         return _persist_failed_attempt(
-            idempotency_id=idempotency_id,
+            claim=claim,
             task_id=task_id,
             student_id=student_id,
             status="recognition_failed",
@@ -672,7 +790,7 @@ def check_in(
         )
     except Exception:
         return _persist_failed_attempt(
-            idempotency_id=idempotency_id,
+            claim=claim,
             task_id=task_id,
             student_id=student_id,
             status="recognition_failed",
@@ -688,7 +806,7 @@ def check_in(
     threshold = float(current_app.config.get("FACE_MATCH_THRESHOLD", 0.75))
     if similarity < threshold:
         return _persist_failed_attempt(
-            idempotency_id=idempotency_id,
+            claim=claim,
             task_id=task_id,
             student_id=student_id,
             status="recognition_failed",
@@ -698,7 +816,7 @@ def check_in(
         )
 
     return _write_success(
-        idempotency_id=idempotency_id,
+        claim=claim,
         task_id=task_id,
         student_id=student_id,
         idempotency_key=idempotency_key,

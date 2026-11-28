@@ -217,6 +217,8 @@ class AttendanceIdempotency(db.Model):
     similarity = db.Column(db.Float)
     model_version = db.Column(db.String(80))
     source = db.Column(db.String(32))
+    lease_token = db.Column(db.String(64))
+    lease_expires_at = db.Column(db.DateTime(timezone=True))
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
     completed_at = db.Column(db.DateTime(timezone=True))
 

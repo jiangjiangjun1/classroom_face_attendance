@@ -12,9 +12,11 @@ from ..security import student_required
 from ..services.crypto import TemplateCipher
 from ..services.face import (
     FaceValidationError,
+    ImageValidationError,
     ModelUnavailableError,
     create_face_engine,
     normalize_embedding,
+    validate_image_bytes,
 )
 from ..services.tokens import active_enrollment_token, consume_enrollment_token
 
@@ -44,6 +46,10 @@ def enroll_face():
     image_bytes = upload.read()
     if not image_bytes:
         return json_response(10001, "人脸照片不能为空", http_status=400)
+    try:
+        validate_image_bytes(image_bytes)
+    except ImageValidationError as exc:
+        return json_response(40001, str(exc), http_status=400)
 
     existing_templates = db.session.execute(
         db.select(FaceTemplate)

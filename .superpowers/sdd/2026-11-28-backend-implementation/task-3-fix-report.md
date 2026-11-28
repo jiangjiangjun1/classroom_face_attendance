@@ -81,3 +81,32 @@ was changed.
 
 `outputs/`, `tools/`, `.codegraph/`, and `.cursor/` were not modified, staged, or
 committed.
+
+## Second Fix Round
+
+Status: complete.
+
+- Post-inference precondition failures retain the original idempotency request
+  ID, making direct and HTTP replays exactly equal without a second inference.
+- Pending claims use a bounded lease token. Expired claims are atomically taken
+  over by one recovery owner; owner-token checks prevent the previous owner from
+  completing after takeover.
+- Enrollment performs the same image validation as check-in before creating the
+  engine. PNG/JPEG fixtures are real encoded files, and GIF, 5 MiB+, and
+  4096-pixel-overflow inputs are rejected with zero inference calls.
+- Exact Task 4 create-table and lease-upgrade DDL is documented in the Task 3
+  report and execution log because this repository has no migration framework.
+
+Verification:
+
+```text
+Focused RED: 5 failed, 1 passed in 3.83s
+Focused GREEN: 6 passed in 2.56s
+Focused Task 2/3: 63 passed in 24.20s
+Full suite: 99 passed in 32.31s
+compileall: passed
+git diff --check: passed
+```
+
+This supersedes the Fix Round 1 concern about permanently pending claims. Tests
+still use the mock face engine and make no real model-accuracy claim.

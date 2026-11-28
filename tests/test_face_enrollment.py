@@ -16,6 +16,7 @@ from app.services.face import (
     ModelUnavailableError,
     normalize_embedding,
 )
+from tests.attendance_helpers import make_test_image
 
 
 TEST_KEY = bytes(range(32))
@@ -94,10 +95,29 @@ def _grant_consent(client) -> str:
     return notice_version
 
 
-def _enroll(client, content: bytes = b"mock face image"):
+class CountingEngine(MockFaceEngine):
+    def __init__(self) -> None:
+        super().__init__(model_version="mock-v1")
+        self.calls = 0
+
+    def extract(self, image_bytes: bytes) -> list[float]:
+        self.calls += 1
+        return super().extract(image_bytes)
+
+
+def _enroll(client, content: bytes | None = None):
     return client.post(
         "/api/v1/faces/enroll",
-        data={"image": (io.BytesIO(content), "face.jpg")},
+        data={
+            "image": (
+                io.BytesIO(
+                    make_test_image("enrollment")
+                    if content is None
+                    else content
+                ),
+                "face.png",
+            )
+        },
         content_type="multipart/form-data",
     )
 
@@ -165,7 +185,8 @@ def test_face_enrollment_stores_only_encrypted_normalized_template(
     student_client, student_id = _bound_student_client(app, logged_in_client)
     _grant_consent(student_client)
 
-    response = _enroll(student_client)
+    image_bytes = make_test_image("enrollment")
+    response = _enroll(student_client, image_bytes)
 
     assert response.status_code == 200
     data = response.get_json()["data"]
@@ -192,7 +213,60 @@ def test_face_enrollment_stores_only_encrypted_normalized_template(
         stored = json.loads(decrypted)
         assert len(stored["embedding"]) == 128
         assert "embedding" not in template.encrypted_blob
-        assert "mock face image" not in template.encrypted_blob
+        assert image_bytes not in template.encrypted_blob.encode("ascii")
+
+
+def test_face_enrollment_accepts_real_jpeg(app, logged_in_client):
+    student_client, _ = _bound_student_client(app, logged_in_client)
+    _grant_consent(student_client)
+
+    response = _enroll(
+        student_client,
+        make_test_image("enrollment jpeg", image_format="JPEG"),
+    )
+
+    assert response.status_code == 200
+    with app.app_context():
+        assert db.session.execute(db.select(FaceTemplate)).scalar_one()
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (
+            make_test_image("enrollment gif", image_format="GIF"),
+            "仅支持 JPEG 或 PNG",
+        ),
+        (
+            make_test_image("enrollment wide", size=(4097, 1)),
+            "图片宽高不能超过 4096 像素",
+        ),
+        (
+            make_test_image("enrollment tall", size=(1, 4097)),
+            "图片宽高不能超过 4096 像素",
+        ),
+        (
+            make_test_image("enrollment small") + (b"\0" * (5 * 1024 * 1024)),
+            "图片不能超过 5 MB",
+        ),
+    ],
+)
+def test_face_enrollment_rejects_unsafe_images_before_inference(
+    app, logged_in_client, content, message
+):
+    student_client, _ = _bound_student_client(app, logged_in_client)
+    _grant_consent(student_client)
+    engine = CountingEngine()
+    app.config["FACE_ENGINE_INSTANCE"] = engine
+
+    response = _enroll(student_client, content)
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == 40001
+    assert response.get_json()["message"] == message
+    assert engine.calls == 0
+    with app.app_context():
+        assert db.session.execute(db.select(FaceTemplate)).scalar_one_or_none() is None
 
 
 def test_enrollment_rejects_non_128d_engine_output(
@@ -284,7 +358,10 @@ def _enroll_with_token(client, token: str):
     return client.post(
         "/api/v1/faces/enroll",
         data={
-            "image": (io.BytesIO(b"replacement face"), "face.jpg"),
+            "image": (
+                io.BytesIO(make_test_image("replacement face")),
+                "face.png",
+            ),
             "enrollment_token": token,
         },
         content_type="multipart/form-data",

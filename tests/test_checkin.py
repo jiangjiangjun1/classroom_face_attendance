@@ -6,6 +6,7 @@ import threading
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from time import sleep
 
 import pytest
 
@@ -14,6 +15,7 @@ from app import create_app
 from app.extensions import db
 from app.models import (
     AttendanceAttempt,
+    AttendanceIdempotency,
     AttendanceRecord,
     AttendanceTask,
     ClassStudent,
@@ -24,6 +26,7 @@ from app.models import (
 )
 from app.services.attendance import CheckInResult, check_in
 from app.services.face import MockFaceEngine
+from app.security import hash_password
 from tests.attendance_helpers import (
     TEST_TEMPLATE_KEY,
     bind_student_client,
@@ -514,7 +517,7 @@ def _file_backed_checkin_app(tmp_path, *, prefix: str):
         db.create_all()
         teacher = Teacher(
             username=f"{prefix}-teacher",
-            password_hash="not-used",
+            password_hash=hash_password("test-password-123"),
             must_change_password=False,
         )
         db.session.add(teacher)
@@ -660,6 +663,247 @@ def test_precondition_change_during_inference_prevents_attendance_record(
     assert results[0].code == expected
     with app.app_context():
         assert db.session.execute(db.select(AttendanceRecord)).all() == []
+
+
+def test_precondition_failure_replays_exactly_without_second_inference(
+    tmp_path,
+):
+    app, _, public_id, student_id = _file_backed_checkin_app(
+        tmp_path, prefix="CHECK-EXACT-REPLAY"
+    )
+    image = make_test_image("exact replay")
+    create_encrypted_template(app, student_id=student_id, image_bytes=image)
+    engine = BlockingEngine()
+    app.config["FACE_ENGINE_INSTANCE"] = engine
+
+    login_client = app.test_client()
+    csrf_token = login_client.get("/api/v1/auth/csrf").get_json()["data"][
+        "csrf_token"
+    ]
+    login = login_client.post(
+        "/api/v1/auth/login",
+        json={
+            "username": "CHECK-EXACT-REPLAY-teacher",
+            "password": "test-password-123",
+        },
+        headers={"X-CSRF-Token": csrf_token},
+    )
+    assert login.status_code == 200
+    login_client.csrf_headers = {"X-CSRF-Token": csrf_token}
+    student_client = bind_student_client(
+        app,
+        login_client,
+        student_id=student_id,
+        code="exact-replay-student",
+    )
+
+    results = []
+    failures = []
+
+    def worker() -> None:
+        try:
+            with app.app_context():
+                student = db.session.get(Student, student_id)
+                task = db.session.execute(
+                    db.select(AttendanceTask).filter_by(public_id=public_id)
+                ).scalar_one()
+                results.append(check_in(student, task, image, "exact-replay-key"))
+        except Exception as exc:  # pragma: no cover - surfaced below
+            failures.append(exc)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    assert engine.started.wait(timeout=10)
+    try:
+        with app.app_context():
+            consent = db.session.execute(db.select(ConsentRecord)).scalar_one()
+            consent.revoked_at = utcnow()
+            db.session.commit()
+    finally:
+        engine.release.set()
+    thread.join(timeout=10)
+
+    assert not thread.is_alive()
+    assert failures == []
+    first = results[0]
+    assert first.code == 30006
+    assert first.request_id == "exact-replay-key"
+
+    with app.app_context():
+        replay = check_in(
+            db.session.get(Student, student_id),
+            db.session.execute(
+                db.select(AttendanceTask).filter_by(public_id=public_id)
+            ).scalar_one(),
+            image,
+            "exact-replay-key",
+        )
+    assert replay == first
+    assert engine.calls == 1
+
+    response = student_client.post(
+        "/api/v1/checkin",
+        data={
+            "public_id": public_id,
+            "image": (io.BytesIO(image), "replay.png"),
+        },
+        headers={"Idempotency-Key": "exact-replay-key"},
+        content_type="multipart/form-data",
+    )
+    assert response.status_code == first.http_status
+    assert response.get_json()["code"] == first.code
+    assert response.get_json()["message"] == first.message
+    assert response.get_json()["data"] == attendance_module.check_in_result_data(first)
+    assert engine.calls == 1
+    with app.app_context():
+        assert db.session.execute(db.select(AttendanceAttempt)).all() == []
+        assert db.session.execute(db.select(AttendanceRecord)).all() == []
+        assert len(
+            db.session.execute(db.select(AttendanceIdempotency)).scalars().all()
+        ) == 1
+
+
+def test_expired_pending_claim_is_taken_over_and_completed(tmp_path):
+    app, _, public_id, student_id = _file_backed_checkin_app(
+        tmp_path, prefix="CHECK-STALE-CLAIM"
+    )
+    image = make_test_image("stale claim")
+    create_encrypted_template(app, student_id=student_id, image_bytes=image)
+    engine = CountingEngine()
+    app.config["FACE_ENGINE_INSTANCE"] = engine
+    with app.app_context():
+        task = db.session.execute(
+            db.select(AttendanceTask).filter_by(public_id=public_id)
+        ).scalar_one()
+        db.session.add(
+            AttendanceIdempotency(
+                task_id=task.id,
+                student_id=student_id,
+                idempotency_key="stale-key",
+                state="pending",
+                lease_token="crashed-owner",
+                lease_expires_at=utcnow() - timedelta(minutes=1),
+            )
+        )
+        db.session.commit()
+
+    with app.app_context():
+        repaired = check_in(
+            db.session.get(Student, student_id),
+            db.session.execute(
+                db.select(AttendanceTask).filter_by(public_id=public_id)
+            ).scalar_one(),
+            image,
+            "stale-key",
+        )
+    assert repaired.code == 0
+    assert repaired.request_id == "stale-key"
+    assert engine.calls == 1
+
+    with app.app_context():
+        claim = db.session.execute(
+            db.select(AttendanceIdempotency).filter_by(
+                idempotency_key="stale-key"
+            )
+        ).scalar_one()
+        assert claim.state == "complete"
+        assert claim.response_code == 0
+        replay = check_in(
+            db.session.get(Student, student_id),
+            db.session.execute(
+                db.select(AttendanceTask).filter_by(public_id=public_id)
+            ).scalar_one(),
+            image,
+            "stale-key",
+        )
+        assert replay == repaired
+        attempts = db.session.execute(
+            db.select(AttendanceAttempt)
+        ).scalars().all()
+        records = db.session.execute(
+            db.select(AttendanceRecord)
+        ).scalars().all()
+        assert len(attempts) == 1
+        assert len(records) == 1
+    assert engine.calls == 1
+
+
+class FirstOwnerBlockingEngine(MockFaceEngine):
+    def __init__(self) -> None:
+        super().__init__(model_version="mock-v1")
+        self._lock = threading.Lock()
+        self.first_started = threading.Event()
+        self.release_first = threading.Event()
+        self.calls = 0
+
+    def extract(self, image_bytes: bytes) -> list[float]:
+        with self._lock:
+            self.calls += 1
+            call_number = self.calls
+        if call_number == 1:
+            self.first_started.set()
+            assert self.release_first.wait(timeout=10)
+        return super().extract(image_bytes)
+
+
+def test_stale_live_owner_cannot_complete_after_claim_takeover(tmp_path):
+    app, _, public_id, student_id = _file_backed_checkin_app(
+        tmp_path, prefix="CHECK-CLAIM-TAKEOVER"
+    )
+    image = make_test_image("claim takeover")
+    create_encrypted_template(app, student_id=student_id, image_bytes=image)
+    engine = FirstOwnerBlockingEngine()
+    app.config.update(
+        FACE_ENGINE_INSTANCE=engine,
+        IDEMPOTENCY_LEASE_SECONDS=0.1,
+        IDEMPOTENCY_WAIT_SECONDS=2,
+    )
+    first_results: list[CheckInResult] = []
+    takeover_results: list[CheckInResult] = []
+    failures: list[BaseException] = []
+
+    def worker(results: list[CheckInResult]) -> None:
+        try:
+            with app.app_context():
+                student = db.session.get(Student, student_id)
+                task = db.session.execute(
+                    db.select(AttendanceTask).filter_by(public_id=public_id)
+                ).scalar_one()
+                results.append(
+                    check_in(student, task, image, "takeover-key")
+                )
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            failures.append(exc)
+
+    first_thread = threading.Thread(target=worker, args=(first_results,))
+    first_thread.start()
+    assert engine.first_started.wait(timeout=10)
+    sleep(0.15)
+
+    takeover_thread = threading.Thread(
+        target=worker, args=(takeover_results,)
+    )
+    takeover_thread.start()
+    takeover_thread.join(timeout=10)
+    engine.release_first.set()
+    first_thread.join(timeout=10)
+
+    assert not first_thread.is_alive()
+    assert not takeover_thread.is_alive()
+    assert failures == []
+    assert first_results == takeover_results
+    assert first_results[0].code == 0
+    assert engine.calls == 2
+    with app.app_context():
+        attempts = db.session.execute(
+            db.select(AttendanceAttempt)
+        ).scalars().all()
+        records = db.session.execute(
+            db.select(AttendanceRecord)
+        ).scalars().all()
+        assert len(attempts) == 1
+        assert len(records) == 1
+        assert attempts[0].request_id == "takeover-key"
 
 
 def _decompression_bomb_png() -> bytes:

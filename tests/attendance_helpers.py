@@ -157,10 +157,12 @@ def grant_consent(client) -> None:
     assert response.status_code == 200
 
 
-def enroll(client, image_bytes: bytes = b"mock face image") -> None:
+def enroll(client, image_bytes: bytes | None = None) -> None:
+    if image_bytes is None:
+        image_bytes = make_test_image("enrolled face")
     response = client.post(
         "/api/v1/faces/enroll",
-        data={"image": (io.BytesIO(image_bytes), "face.jpg")},
+        data={"image": (io.BytesIO(image_bytes), "face.png")},
         content_type="multipart/form-data",
     )
     assert response.status_code == 200
@@ -170,10 +172,12 @@ def create_encrypted_template(
     app,
     *,
     student_id: int,
-    image_bytes: bytes = b"mock face image",
+    image_bytes: bytes | None = None,
     model_version: str = "mock-v1",
     status: str = "active",
 ) -> int:
+    if image_bytes is None:
+        image_bytes = make_test_image("enrolled face")
     embedding = MockFaceEngine(model_version=model_version).extract(image_bytes)
     encrypted = TemplateCipher(
         TEST_TEMPLATE_KEY,

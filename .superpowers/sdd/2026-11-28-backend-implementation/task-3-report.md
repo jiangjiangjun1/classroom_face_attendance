@@ -514,3 +514,104 @@ before enabling this version. No existing attendance table column was changed.
 
 Tests continue to use the deterministic mock face engine. No model-accuracy claim
 is made.
+
+## Fix Round 2
+
+Status: complete. This round closes the remaining scoped re-review findings and
+supersedes the Fix Round 1 pending-claim concern.
+
+### Fixes
+
+- Every post-inference precondition result now carries the original
+  `Idempotency-Key`. A blocking consent-revocation test proves the first
+  `CheckInResult`, a direct replay, the stored terminal result, and the HTTP
+  response `code`/`message`/`data` are identical without another inference or
+  write.
+- Pending idempotency claims now carry a bounded 60-second lease token and lease
+  expiry. An expired claim is atomically taken over by exactly one retry with a
+  new token; other retries wait. Owner-token checks run inside the final
+  `BEGIN IMMEDIATE` write transaction so a superseded owner cannot complete or
+  overwrite the claim.
+- Enrollment now invokes the shared 5 MiB/JPEG-PNG/4096-pixel/decompression-bomb
+  validator before engine creation or inference. Task 2 enrollment tests use
+  real encoded PNG/JPEG fixtures, and GIF, oversize, and oversized-dimension
+  cases prove the counting engine is not called.
+- Exact Task 4 migration DDL is documented below because the repository has no
+  migration framework or migrations directory.
+
+### Strict TDD Evidence
+
+Focused RED:
+
+```text
+5 failed, 1 passed in 3.83s
+```
+
+The failures were: missing original request ID on a post-inference precondition
+result, missing lease columns/recovery, and enrollment accepting GIF, oversized
+bytes, and oversized dimensions. The valid-JPEG enrollment control passed.
+
+Focused GREEN:
+
+```text
+6 passed in 2.56s
+```
+
+Focused Task 2/3 suite:
+
+```text
+63 passed in 24.20s
+```
+
+Full suite:
+
+```text
+99 passed in 32.31s
+```
+
+`compileall` and `git diff --check` passed.
+
+### Task 4 SQLite Migration Note
+
+For a fresh database, the exact create-table DDL is:
+
+```sql
+CREATE TABLE attendance_idempotency (
+    id INTEGER NOT NULL PRIMARY KEY,
+    task_id INTEGER NOT NULL REFERENCES attendance_task(id),
+    student_id INTEGER NOT NULL REFERENCES student(id),
+    idempotency_key VARCHAR(64) NOT NULL,
+    state VARCHAR(16) NOT NULL,
+    attempt_id INTEGER REFERENCES attendance_attempt(id),
+    response_code INTEGER,
+    response_message TEXT,
+    response_status VARCHAR(40),
+    response_http_status INTEGER,
+    response_duplicate BOOLEAN,
+    checked_at DATETIME,
+    similarity FLOAT,
+    model_version VARCHAR(80),
+    source VARCHAR(32),
+    lease_token VARCHAR(64),
+    lease_expires_at DATETIME,
+    created_at DATETIME NOT NULL,
+    completed_at DATETIME,
+    CONSTRAINT uq_attendance_idempotency_scope
+        UNIQUE (task_id, student_id, idempotency_key)
+);
+CREATE INDEX ix_attendance_idempotency_task_id
+    ON attendance_idempotency (task_id);
+CREATE INDEX ix_attendance_idempotency_student_id
+    ON attendance_idempotency (student_id);
+```
+
+If the Fix Round 1 table already exists without leases, Task 4 must add:
+
+```sql
+ALTER TABLE attendance_idempotency ADD COLUMN lease_token VARCHAR(64);
+ALTER TABLE attendance_idempotency
+    ADD COLUMN lease_expires_at DATETIME;
+```
+
+Tests continue to use the deterministic mock face engine. No model-accuracy claim
+is made.

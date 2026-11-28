@@ -265,3 +265,29 @@ Status: complete.
 - User-owned `outputs/`, `tools/`, `.codegraph/`, and `.cursor/` remained
   untracked and were not modified, staged, or committed.
 
+### 2026-11-28: Task 3 second review fix round
+
+Status: complete.
+
+- Focused RED: `5 failed, 1 passed in 3.83s`.
+- Focused GREEN: `6 passed in 2.56s`.
+- Focused Task 2/3: `63 passed in 24.20s`.
+- Full suite: `99 passed in 32.31s`.
+- Post-inference precondition results now retain the original idempotency key;
+  direct and HTTP replay are exactly equal with no second inference or write.
+- Pending idempotency claims use a 60-second lease token. One retry atomically
+  takes over an expired claim; owner-token guards prevent the superseded owner
+  from completing the same claim.
+- Enrollment now invokes shared image validation before engine creation.
+  Task 2 tests use real PNG/JPEG fixtures and cover GIF, 5 MiB+, and
+  4096-pixel-overflow rejection before inference.
+- Task 4 migration note: fresh SQLite deployments must create
+  `attendance_idempotency` with the unique
+  `(task_id, student_id, idempotency_key)` constraint and the `lease_token` and
+  `lease_expires_at` columns. Upgrading the Fix Round 1 table requires both
+  lease columns via `ALTER TABLE`. Exact DDL is carried in the Task 3 report.
+- `compileall` and `git diff --check` passed.
+- Tests use the mock engine; no real model accuracy was evaluated or claimed.
+- User-owned `outputs/`, `tools/`, `.codegraph/`, and `.cursor/` remained
+  untracked and were not modified, staged, or committed.
+
