@@ -386,3 +386,131 @@ Task 1 model schema.
 staged, or committed. They remain untracked user-owned paths. No virtual
 environment, database, key, secret, raw photo, real student data, or model weight
 was committed.
+
+## Fix Round 1
+
+Status: complete. The Critical and Important review findings are addressed, and
+both Minor findings are covered.
+
+### Critical and Important Fixes
+
+- Added constrained `AttendanceIdempotency` records keyed by
+  `(task_id, student_id, idempotency_key)`. A request closes its read transaction,
+  claims the key, performs inference outside a database transaction, and stores
+  the exact terminal result. Concurrent identical-key requests wait for that
+  result instead of invoking inference again.
+- Success writes now begin an SQLite `BEGIN IMMEDIATE` transaction after
+  inference, then re-read the task cancellation/time state, active roster
+  membership, current unrevoked consent, and the originally used active
+  compatible templates/model version. The attendance record, attempt, audit
+  event, and terminal idempotency result commit in that transaction.
+- Failed inference and mismatch attempts and their terminal idempotency results
+  commit atomically. Replaying a failure returns the original message, status,
+  similarity, and timestamp without another inference or write.
+- Task creation requires timezone-aware input and normalizes it to UTC. API
+  timestamps use explicit `Z`; workbook timestamps convert stored UTC to
+  `Asia/Shanghai`.
+- Check-in validates a maximum 5 MiB image, JPEG/PNG encoded content, decoded
+  width and height no greater than 4096, and Pillow decompression-bomb warnings
+  before creating a face engine or invoking inference. Unsafe images return
+  `40001`.
+- Roster result queries join students once and project only template
+  `student_id`, `status`, and `model_version`, excluding encrypted ciphertext
+  and lazy per-student loads. Public task lookup uses a single-student status
+  path.
+- Corrected the manual-revocation test name and added a true manual-present test.
+
+### Strict TDD Evidence
+
+The first test collection attempt found Pillow absent from `.venv`. Pillow
+`12.3.0` was installed into the existing environment and added to project
+runtime dependencies.
+
+Focused RED command:
+
+```text
+.venv/bin/python -m pytest -q \
+  tests/test_checkin.py::test_precondition_change_during_inference_prevents_attendance_record \
+  tests/test_checkin.py::test_twenty_concurrent_checkin_requests_keep_one_success_record \
+  tests/test_checkin.py::test_identical_failure_keys_infer_once_and_persist_one_terminal_attempt \
+  tests/test_checkin.py::test_failed_attempt_replay_returns_original_terminal_response \
+  tests/test_checkin.py::test_checkin_rejects_unsafe_images_before_inference \
+  tests/test_tasks.py::test_task_creation_requires_timezone_aware_input \
+  tests/test_export.py::test_export_renders_known_utc_timestamp_as_asia_shanghai \
+  tests/test_results.py::test_attendance_rows_project_template_metadata_without_ciphertext_or_n_plus_one \
+  tests/test_results.py::test_result_timestamps_have_explicit_utc_offsets
+```
+
+Observed RED:
+
+```text
+13 failed, 1 passed in 4.07s
+```
+
+The failures showed both blocking-engine races committing `present`, 20
+identical failure keys causing two inference calls at that point, generic
+failure replay, unsafe images reaching inference, naive task times accepted,
+UTC exported without Shanghai conversion, ciphertext loaded, and bare
+timestamps returned.
+
+Focused GREEN command:
+
+```text
+.venv/bin/python -m pytest -q \
+  tests/test_checkin.py::test_precondition_change_during_inference_prevents_attendance_record \
+  tests/test_checkin.py::test_twenty_concurrent_checkin_requests_keep_one_success_record \
+  tests/test_checkin.py::test_identical_failure_keys_infer_once_and_persist_one_terminal_attempt \
+  tests/test_checkin.py::test_failed_attempt_replay_returns_original_terminal_response \
+  tests/test_checkin.py::test_checkin_rejects_unsafe_images_before_inference \
+  tests/test_checkin.py::test_checkin_accepts_real_jpeg \
+  tests/test_tasks.py::test_task_creation_requires_timezone_aware_input \
+  tests/test_export.py::test_export_renders_known_utc_timestamp_as_asia_shanghai \
+  tests/test_results.py::test_attendance_rows_project_template_metadata_without_ciphertext_or_n_plus_one \
+  tests/test_results.py::test_result_timestamps_have_explicit_utc_offsets \
+  tests/test_results.py::test_manual_present_overrides_absent_without_creating_face_record
+```
+
+Result:
+
+```text
+16 passed in 4.74s
+```
+
+Focused Task 3 suite:
+
+```text
+.venv/bin/python -m pytest -q \
+  tests/test_tasks.py tests/test_checkin.py tests/test_results.py tests/test_export.py
+```
+
+Result:
+
+```text
+45 passed in 12.68s
+```
+
+Full suite:
+
+```text
+.venv/bin/python -m pytest -q
+```
+
+Result:
+
+```text
+91 passed in 22.26s
+```
+
+`compileall` and `git diff --check` also pass.
+
+### Migration Requirement
+
+This fix adds the `attendance_idempotency` table and its unique constraint on
+`(task_id, student_id, idempotency_key)`. Fresh databases created by
+`db.create_all()` receive it automatically, and the concurrency tests use fresh
+file-backed databases. Deployments that disable `AUTO_CREATE_DB` or manage
+production schemas externally must apply an equivalent create-table migration
+before enabling this version. No existing attendance table column was changed.
+
+Tests continue to use the deterministic mock face engine. No model-accuracy claim
+is made.

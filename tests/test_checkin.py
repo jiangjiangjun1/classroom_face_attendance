@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import io
+import struct
 import threading
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
@@ -13,6 +15,7 @@ from app.extensions import db
 from app.models import (
     AttendanceAttempt,
     AttendanceRecord,
+    AttendanceTask,
     ClassStudent,
     ConsentRecord,
     Student,
@@ -31,6 +34,7 @@ from tests.attendance_helpers import (
     create_task,
     enroll,
     grant_consent,
+    make_test_image,
 )
 
 
@@ -49,7 +53,7 @@ def _post_checkin(
     public_id: str,
     *,
     idempotency_key: str = "checkin-key-1",
-    image_bytes: bytes = b"mock face image",
+    image_bytes: bytes | None = None,
     request_id: str | None = None,
 ):
     headers = {"Idempotency-Key": idempotency_key}
@@ -59,7 +63,14 @@ def _post_checkin(
         "/api/v1/checkin",
         data={
             "public_id": public_id,
-            "image": (io.BytesIO(image_bytes), "checkin.jpg"),
+            "image": (
+                io.BytesIO(
+                    make_test_image("default")
+                    if image_bytes is None
+                    else image_bytes
+                ),
+                "checkin.jpg",
+            ),
         },
         headers=headers,
         content_type="multipart/form-data",
@@ -243,10 +254,11 @@ def test_matching_face_creates_one_attempt_and_one_record(
         code="check-success-student",
     )
     grant_consent(student_client)
-    enroll(student_client, b"enrolled face")
+    enrolled_image = make_test_image("enrolled face")
+    enroll(student_client, enrolled_image)
 
     response = _post_checkin(
-        student_client, public_id, image_bytes=b"enrolled face"
+        student_client, public_id, image_bytes=enrolled_image
     )
 
     assert response.status_code == 200
@@ -256,6 +268,7 @@ def test_matching_face_creates_one_attempt_and_one_record(
     assert body["data"]["duplicate"] is False
     assert body["data"]["source"] == "face_match"
     assert body["data"]["similarity"] == pytest.approx(1.0)
+    assert body["data"]["checked_at"].endswith("Z")
     with app.app_context():
         record = db.session.execute(db.select(AttendanceRecord)).scalar_one()
         attempt = db.session.execute(db.select(AttendanceAttempt)).scalar_one()
@@ -278,13 +291,14 @@ def test_checkin_preserves_request_correlation_id(app, logged_in_client):
         code="check-request-id-student",
     )
     grant_consent(student_client)
-    create_encrypted_template(app, student_id=student_id, image_bytes=b"same face")
+    same_face = make_test_image("same face")
+    create_encrypted_template(app, student_id=student_id, image_bytes=same_face)
 
     response = _post_checkin(
         student_client,
         public_id,
         idempotency_key="idempotency-separate",
-        image_bytes=b"same face",
+        image_bytes=same_face,
         request_id="correlation-id-123",
     )
 
@@ -308,19 +322,22 @@ def test_face_mismatch_retains_each_failed_attempt_without_records(
         code="check-mismatch-student",
     )
     grant_consent(student_client)
-    create_encrypted_template(app, student_id=student_id, image_bytes=b"enrolled")
+    enrolled_image = make_test_image("enrolled")
+    create_encrypted_template(
+        app, student_id=student_id, image_bytes=enrolled_image
+    )
 
     first = _post_checkin(
         student_client,
         public_id,
         idempotency_key="mismatch-1",
-        image_bytes=b"different face",
+        image_bytes=make_test_image("different face"),
     )
     second = _post_checkin(
         student_client,
         public_id,
         idempotency_key="mismatch-2",
-        image_bytes=b"another different face",
+        image_bytes=make_test_image("another different face"),
     )
 
     assert first.status_code == 422
@@ -350,7 +367,8 @@ def test_same_idempotency_key_returns_first_result_without_reinference(
         code="check-idempotent-student",
     )
     grant_consent(student_client)
-    create_encrypted_template(app, student_id=student_id, image_bytes=b"same face")
+    same_face = make_test_image("same face")
+    create_encrypted_template(app, student_id=student_id, image_bytes=same_face)
     engine = CountingEngine()
     app.config["FACE_ENGINE_INSTANCE"] = engine
 
@@ -358,26 +376,62 @@ def test_same_idempotency_key_returns_first_result_without_reinference(
         student_client,
         public_id,
         idempotency_key="same-request-key",
-        image_bytes=b"same face",
+        image_bytes=same_face,
     )
     second = _post_checkin(
         student_client,
         public_id,
         idempotency_key="same-request-key",
-        image_bytes=b"same face",
+        image_bytes=same_face,
     )
 
     assert first.get_json()["code"] == 0
     assert second.status_code == 200
-    assert second.get_json()["code"] == 20005
-    assert second.get_json()["data"]["duplicate"] is True
-    assert (
-        second.get_json()["data"]["checked_at"]
-        == first.get_json()["data"]["checked_at"]
-    )
+    assert second.get_json()["code"] == first.get_json()["code"]
+    assert second.get_json()["data"] == first.get_json()["data"]
     assert engine.calls == 1
     with app.app_context():
         assert len(db.session.execute(db.select(AttendanceRecord)).scalars().all()) == 1
+        assert len(db.session.execute(db.select(AttendanceAttempt)).scalars().all()) == 1
+
+
+def test_failed_attempt_replay_returns_original_terminal_response(
+    app, logged_in_client
+):
+    configure_attendance_services(app)
+    student_id, _, public_id, student_client, _ = _student_with_task(
+        app,
+        logged_in_client,
+        student_no="CHECK-FAILURE-REPLAY",
+        class_code="CHECK-FAILURE-REPLAY",
+        code="check-failure-replay",
+    )
+    grant_consent(student_client)
+    create_encrypted_template(
+        app, student_id=student_id, image_bytes=make_test_image("enrolled")
+    )
+    engine = CountingEngine()
+    app.config["FACE_ENGINE_INSTANCE"] = engine
+
+    first = _post_checkin(
+        student_client,
+        public_id,
+        idempotency_key="failure-replay",
+        image_bytes=make_test_image("mismatch"),
+    )
+    replay = _post_checkin(
+        student_client,
+        public_id,
+        idempotency_key="failure-replay",
+        image_bytes=make_test_image("different-mismatch"),
+    )
+
+    assert first.get_json()["message"] == "人脸相似度不足"
+    assert replay.get_json()["code"] == first.get_json()["code"]
+    assert replay.get_json()["message"] == first.get_json()["message"]
+    assert replay.get_json()["data"] == first.get_json()["data"]
+    assert engine.calls == 1
+    with app.app_context():
         assert len(db.session.execute(db.select(AttendanceAttempt)).scalars().all()) == 1
 
 
@@ -393,7 +447,8 @@ def test_new_key_after_success_returns_duplicate_without_new_attempt(
         code="check-duplicate-student",
     )
     grant_consent(student_client)
-    create_encrypted_template(app, student_id=student_id, image_bytes=b"same face")
+    same_face = make_test_image("same face")
+    create_encrypted_template(app, student_id=student_id, image_bytes=same_face)
     engine = CountingEngine()
     app.config["FACE_ENGINE_INSTANCE"] = engine
     assert (
@@ -401,7 +456,7 @@ def test_new_key_after_success_returns_duplicate_without_new_attempt(
             student_client,
             public_id,
             idempotency_key="first-success",
-            image_bytes=b"same face",
+            image_bytes=same_face,
         ).get_json()["code"]
         == 0
     )
@@ -410,7 +465,7 @@ def test_new_key_after_success_returns_duplicate_without_new_attempt(
         student_client,
         public_id,
         idempotency_key="later-duplicate",
-        image_bytes=b"same face",
+        image_bytes=same_face,
     )
 
     assert duplicate.get_json()["code"] == 20005
@@ -437,6 +492,265 @@ def test_file_backed_sqlite_connections_enable_wal_and_busy_timeout(tmp_path):
 
     assert str(journal_mode).lower() == "wal"
     assert busy_timeout == 30000
+
+
+def _file_backed_checkin_app(tmp_path, *, prefix: str):
+    database_path = tmp_path / f"{prefix}.db"
+    app = create_app(
+        {
+            "TESTING": True,
+            "SECRET_KEY": f"{prefix}-secret",
+            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{database_path}",
+            "SQLALCHEMY_ENGINE_OPTIONS": {"connect_args": {"timeout": 30}},
+            "AUTO_CREATE_DB": False,
+            "TEACHER_USERNAME": f"{prefix}-teacher",
+            "TEACHER_PASSWORD": "test-password-123",
+            "TEACHER_MUST_CHANGE_PASSWORD": False,
+            "SESSION_COOKIE_SECURE": False,
+        }
+    )
+    configure_attendance_services(app)
+    with app.app_context():
+        db.create_all()
+        teacher = Teacher(
+            username=f"{prefix}-teacher",
+            password_hash="not-used",
+            must_change_password=False,
+        )
+        db.session.add(teacher)
+        db.session.flush()
+        from app.models import ClassGroup
+
+        class_group = ClassGroup(
+            class_code=prefix,
+            name="并发测试班",
+            teacher_id=teacher.id,
+        )
+        student = Student(student_no=prefix, name="并发学生")
+        db.session.add_all([class_group, student])
+        db.session.flush()
+        db.session.add(
+            ClassStudent(class_id=class_group.id, student_id=student.id)
+        )
+        db.session.add(
+            ConsentRecord(
+                student_id=student.id,
+                notice_version="2026-11-28-v1",
+                granted_at=utcnow(),
+            )
+        )
+        db.session.commit()
+        class_id = class_group.id
+        student_id = student.id
+        teacher_id = teacher.id
+    task_id, public_id = create_task(
+        app, class_id=class_id, teacher_id=teacher_id, course_name="并发课堂"
+    )
+    return app, task_id, public_id, student_id
+
+
+def test_identical_failure_keys_infer_once_and_persist_one_terminal_attempt(
+    tmp_path,
+):
+    app, _, public_id, student_id = _file_backed_checkin_app(
+        tmp_path, prefix="CHECK-CONCURRENT-FAIL"
+    )
+    enrolled_image = make_test_image("enrolled")
+    mismatch_image = make_test_image("mismatch")
+    create_encrypted_template(
+        app, student_id=student_id, image_bytes=enrolled_image
+    )
+    engine = CountingEngine()
+    app.config["FACE_ENGINE_INSTANCE"] = engine
+    request_count = 20
+    barrier = threading.Barrier(request_count)
+
+    def worker() -> CheckInResult:
+        barrier.wait(timeout=10)
+        with app.app_context():
+            student = db.session.get(Student, student_id)
+            task = db.session.execute(
+                db.select(AttendanceTask).filter_by(public_id=public_id)
+            ).scalar_one()
+            return check_in(student, task, mismatch_image, "identical-failure")
+
+    with ThreadPoolExecutor(max_workers=request_count) as executor:
+        results = list(executor.map(lambda _: worker(), range(request_count)))
+
+    assert {result.code for result in results} == {30005}
+    assert engine.calls == 1
+    with app.app_context():
+        attempts = db.session.execute(db.select(AttendanceAttempt)).scalars().all()
+        assert len(attempts) == 1
+        assert attempts[0].result_status == "recognition_failed"
+        assert db.session.execute(db.select(AttendanceRecord)).all() == []
+
+        replay = check_in(
+            db.session.get(Student, student_id),
+            db.session.execute(
+                db.select(AttendanceTask).filter_by(public_id=public_id)
+            ).scalar_one(),
+            make_test_image("another mismatch"),
+            "identical-failure",
+        )
+    assert replay == results[0]
+    assert engine.calls == 1
+
+
+class BlockingEngine(MockFaceEngine):
+    def __init__(self) -> None:
+        super().__init__(model_version="mock-v1")
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.calls = 0
+
+    def extract(self, image_bytes: bytes) -> list[float]:
+        self.calls += 1
+        self.started.set()
+        assert self.release.wait(timeout=10)
+        return super().extract(image_bytes)
+
+
+@pytest.mark.parametrize("changed_precondition", ["consent", "roster"])
+def test_precondition_change_during_inference_prevents_attendance_record(
+    tmp_path, changed_precondition
+):
+    app, _, public_id, student_id = _file_backed_checkin_app(
+        tmp_path, prefix=f"CHECK-BLOCK-{changed_precondition.upper()}"
+    )
+    image = make_test_image("blocking")
+    create_encrypted_template(app, student_id=student_id, image_bytes=image)
+    engine = BlockingEngine()
+    app.config["FACE_ENGINE_INSTANCE"] = engine
+    results = []
+    failures = []
+
+    def worker() -> None:
+        try:
+            with app.app_context():
+                student = db.session.get(Student, student_id)
+                task = db.session.execute(
+                    db.select(AttendanceTask).filter_by(public_id=public_id)
+                ).scalar_one()
+                results.append(check_in(student, task, image, "blocking-key"))
+        except Exception as exc:  # pragma: no cover - surfaced below
+            failures.append(exc)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    assert engine.started.wait(timeout=10)
+    try:
+        with app.app_context():
+            if changed_precondition == "consent":
+                consent = db.session.execute(db.select(ConsentRecord)).scalar_one()
+                consent.revoked_at = utcnow()
+            else:
+                roster_link = db.session.execute(
+                    db.select(ClassStudent)
+                ).scalar_one()
+                roster_link.is_active = False
+            db.session.commit()
+    finally:
+        engine.release.set()
+    thread.join(timeout=10)
+
+    assert not thread.is_alive()
+    assert failures == []
+    expected = 30006 if changed_precondition == "consent" else 20004
+    assert results[0].code == expected
+    with app.app_context():
+        assert db.session.execute(db.select(AttendanceRecord)).all() == []
+
+
+def _decompression_bomb_png() -> bytes:
+    payload = bytearray(make_test_image("bomb"))
+    payload[16:24] = struct.pack(">II", 10_000, 10_000)
+    payload[29:33] = struct.pack(
+        ">I", zlib.crc32(bytes(payload[12:29])) & 0xFFFFFFFF
+    )
+    return bytes(payload)
+
+
+def _image_rejection_fixture(app, logged_in_client, *, suffix: str):
+    configure_attendance_services(app)
+    student_id, _, public_id, student_client, _ = _student_with_task(
+        app,
+        logged_in_client,
+        student_no=f"CHECK-IMG-{suffix}",
+        class_code=f"CHECK-IMG-{suffix}",
+        code=f"check-image-{suffix}",
+    )
+    grant_consent(student_client)
+    create_encrypted_template(
+        app, student_id=student_id, image_bytes=make_test_image("valid")
+    )
+    engine = CountingEngine()
+    app.config["FACE_ENGINE_INSTANCE"] = engine
+    return public_id, student_client, engine
+
+
+@pytest.mark.parametrize(
+    ("image_bytes", "response_message"),
+    [
+        (
+            make_test_image("gif", image_format="GIF"),
+            "仅支持 JPEG 或 PNG",
+        ),
+        (
+            make_test_image("wide", size=(4097, 1)),
+            "图片宽高不能超过 4096 像素",
+        ),
+        (
+            make_test_image("small") + (b"\0" * (5 * 1024 * 1024)),
+            "图片不能超过 5 MB",
+        ),
+        (
+            _decompression_bomb_png(),
+            "图片尺寸异常",
+        ),
+    ],
+)
+def test_checkin_rejects_unsafe_images_before_inference(
+    app, logged_in_client, image_bytes, response_message
+):
+    public_id, student_client, engine = _image_rejection_fixture(
+        app,
+        logged_in_client,
+        suffix=str(abs(hash(image_bytes))),
+    )
+
+    response = _post_checkin(
+        student_client, public_id, image_bytes=image_bytes
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == 40001
+    assert response.get_json()["message"] == response_message
+    assert engine.calls == 0
+    with app.app_context():
+        assert db.session.execute(db.select(AttendanceAttempt)).all() == []
+        assert db.session.execute(db.select(AttendanceRecord)).all() == []
+
+
+def test_checkin_accepts_real_jpeg(app, logged_in_client):
+    configure_attendance_services(app)
+    student_id, _, public_id, student_client, _ = _student_with_task(
+        app,
+        logged_in_client,
+        student_no="CHECK-VALID-JPEG",
+        class_code="CHECK-VALID-JPEG",
+        code="check-valid-jpeg",
+    )
+    grant_consent(student_client)
+    jpeg = make_test_image("jpeg", image_format="JPEG")
+    create_encrypted_template(app, student_id=student_id, image_bytes=jpeg)
+
+    response = _post_checkin(
+        student_client, public_id, image_bytes=jpeg
+    )
+
+    assert response.status_code == 200
+    assert response.get_json()["code"] == 0
 
 
 @pytest.mark.parametrize("identical_keys", [False, True])
@@ -495,7 +809,10 @@ def test_twenty_concurrent_checkin_requests_keep_one_success_record(
     _, public_id = create_task(
         app, class_id=class_id, teacher_id=teacher_id, course_name="并发课堂"
     )
-    create_encrypted_template(app, student_id=student_id, image_bytes=b"same face")
+    same_face = make_test_image("same face")
+    create_encrypted_template(app, student_id=student_id, image_bytes=same_face)
+    engine = CountingEngine()
+    app.config["FACE_ENGINE_INSTANCE"] = engine
     request_count = 20
     barrier = threading.Barrier(request_count)
 
@@ -503,12 +820,10 @@ def test_twenty_concurrent_checkin_requests_keep_one_success_record(
         barrier.wait(timeout=10)
         with app.app_context():
             student = db.session.get(Student, student_id)
-            from app.models import AttendanceTask
-
             task = db.session.execute(
                 db.select(AttendanceTask).filter_by(public_id=public_id)
             ).scalar_one()
-            return check_in(student, task, b"same face", key)
+            return check_in(student, task, same_face, key)
 
     keys = [
         "concurrent-identical"
@@ -519,9 +834,16 @@ def test_twenty_concurrent_checkin_requests_keep_one_success_record(
     with ThreadPoolExecutor(max_workers=request_count) as executor:
         results = list(executor.map(worker, keys))
 
-    assert [result.code for result in results].count(0) == 1
-    assert [result.code for result in results].count(20005) == request_count - 1
+    if identical_keys:
+        assert [result.code for result in results].count(0) == request_count
+        assert engine.calls == 1
+    else:
+        assert [result.code for result in results].count(0) == 1
+        assert [result.code for result in results].count(20005) == request_count - 1
     with app.app_context():
         records = db.session.execute(db.select(AttendanceRecord)).scalars().all()
+        attempts = db.session.execute(db.select(AttendanceAttempt)).scalars().all()
         assert len(records) == 1
         assert records[0].student_id == student_id
+        if identical_keys:
+            assert len(attempts) == 1

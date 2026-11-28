@@ -239,3 +239,29 @@ Result:
 - User-owned `outputs/`, `tools/`, `.codegraph/`, and `.cursor/` remained
   untracked and were not staged or committed.
 
+### 2026-11-28: Task 3 review fix round
+
+Status: complete.
+
+- Added strict-TDD coverage for consent and roster changes during blocked
+  inference, twenty identical-key success and failure races with a counting
+  engine, exact failure replay, timezone normalization/export, image format,
+  size, dimension and decompression-bomb limits, manual present, UTC result
+  timestamps, and non-ciphertext/non-N+1 result queries.
+- Focused RED result was `13 failed, 1 passed in 4.07s`.
+- Focused fix GREEN result was `16 passed in 4.74s`.
+- Focused Task 3 suite result was `45 passed in 12.68s`.
+- Full suite result was `91 passed in 22.26s`.
+- The success path now revalidates all attendance preconditions under SQLite
+  `BEGIN IMMEDIATE` immediately before the authoritative write.
+- Identical idempotency keys use a constrained pending/complete record, one
+  inference, and one terminal attempt/result for both success and failure.
+- API timestamps are explicit UTC; XLSX user-facing times use
+  `Asia/Shanghai`.
+- Pillow `12.3.0` was installed into `.venv` and added as a runtime dependency.
+- Existing databases with `AUTO_CREATE_DB` disabled need the new
+  `attendance_idempotency` table and unique key migration before deployment.
+- Tests use the mock engine; no real model accuracy was evaluated or claimed.
+- User-owned `outputs/`, `tools/`, `.codegraph/`, and `.cursor/` remained
+  untracked and were not modified, staged, or committed.
+

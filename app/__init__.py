@@ -59,10 +59,15 @@ def create_app(config: dict | None = None) -> Flask:
 
     @app.errorhandler(HTTPException)
     def handle_http_error(error: HTTPException):
-        code = 10004 if error.code == 404 else 10001
+        if error.code == 413 and request.path == "/api/v1/checkin":
+            code = 40001
+            message = "图片不能超过 5 MB"
+        else:
+            code = 10004 if error.code == 404 else 10001
+            message = error.description
         return json_response(
             code=code,
-            message=error.description,
+            message=message,
             http_status=error.code or 500,
         )
 

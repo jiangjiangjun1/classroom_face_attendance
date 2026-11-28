@@ -9,7 +9,8 @@ from ..extensions import db
 from ..models import AttendanceTask, ClassGroup, ClassStudent, utcnow
 from ..responses import json_response
 from ..security import csrf_required, login_required, student_required
-from ..services.attendance import attendance_rows, task_state
+from ..services.attendance import attendance_status, task_state
+from ..services.time import utc_isoformat
 
 
 bp = Blueprint("tasks", __name__, url_prefix="/api/v1/tasks")
@@ -22,8 +23,9 @@ def _parse_datetime(value, field: str) -> datetime:
         parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
     except ValueError as exc:
         raise ValueError(f"{field} 格式无效") from exc
-    if parsed.tzinfo is not None:
-        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError(f"{field} 必须包含时区")
+    parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
     return parsed
 
 
@@ -42,8 +44,8 @@ def _task_data(task: AttendanceTask, now: datetime | None = None) -> dict:
         "class_id": task.class_id,
         "teacher_id": task.teacher_id,
         "course_name": task.course_name,
-        "start_at": task.start_at.isoformat(),
-        "end_at": task.end_at.isoformat(),
+        "start_at": utc_isoformat(task.start_at),
+        "end_at": utc_isoformat(task.end_at),
         "state": task_state(task, current),
         "qr_payload": _qr_payload(task.public_id),
     }
@@ -128,11 +130,7 @@ def public_task(public_id: str):
     data = _task_data(task, now)
     my_status = "not_in_roster"
     if roster_link:
-        my_status = next(
-            row["status"]
-            for row in attendance_rows(task.id)
-            if row["student_id"] == g.student.id
-        )
+        my_status = attendance_status(task.id, g.student.id) or "absent"
     data.update(
         {
             "class_name": task.class_group.name,

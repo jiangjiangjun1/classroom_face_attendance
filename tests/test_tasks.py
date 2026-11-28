@@ -61,6 +61,8 @@ def test_teacher_can_create_and_list_owned_task_with_qr_payload(
     assert created["state"] == "scheduled"
     assert created["public_id"].isdigit() is False
     assert len(created["public_id"]) >= 24
+    assert created["start_at"].endswith("Z")
+    assert created["end_at"].endswith("Z")
     assert created["qr_payload"] == {
         "public_id": created["public_id"],
         "checkin_path": f"/checkin/{created['public_id']}",
@@ -94,8 +96,8 @@ def test_task_creation_rejects_class_owned_by_another_teacher(
         json={
             "class_id": other_class_id,
             "course_name": "越权任务",
-            "start_at": (utcnow() + timedelta(minutes=1)).isoformat(),
-            "end_at": (utcnow() + timedelta(minutes=20)).isoformat(),
+            "start_at": (utcnow() + timedelta(minutes=1)).isoformat() + "Z",
+            "end_at": (utcnow() + timedelta(minutes=20)).isoformat() + "Z",
         },
         headers=logged_in_client.csrf_headers,
     )
@@ -104,6 +106,51 @@ def test_task_creation_rejects_class_owned_by_another_teacher(
     assert response.get_json()["code"] == 10004
     with app.app_context():
         assert db.session.execute(db.select(AttendanceTask)).scalar_one_or_none() is None
+
+
+def test_task_creation_requires_timezone_aware_input(app, logged_in_client):
+    class_id = create_class(app, class_code="TASK-TZ-REQUIRED")
+
+    response = logged_in_client.post(
+        "/api/v1/tasks",
+        json={
+            "class_id": class_id,
+            "course_name": "无时区任务",
+            "start_at": "2026-11-28T09:00:00",
+            "end_at": "2026-11-28T09:15:00",
+        },
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == 10001
+    assert "必须包含时区" in response.get_json()["message"]
+    with app.app_context():
+        assert db.session.execute(db.select(AttendanceTask)).scalar_one_or_none() is None
+
+
+def test_task_creation_normalizes_aware_input_to_utc(app, logged_in_client):
+    class_id = create_class(app, class_code="TASK-TZ-NORMALIZE")
+
+    response = logged_in_client.post(
+        "/api/v1/tasks",
+        json={
+            "class_id": class_id,
+            "course_name": "上海时区任务",
+            "start_at": "2030-11-28T17:00:00+08:00",
+            "end_at": "2030-11-28T17:30:00+08:00",
+        },
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 200
+    data = response.get_json()["data"]
+    assert data["start_at"] == "2030-11-28T09:00:00Z"
+    assert data["end_at"] == "2030-11-28T09:30:00Z"
+    with app.app_context():
+        task = db.session.execute(db.select(AttendanceTask)).scalar_one()
+        assert task.start_at == datetime(2030, 11, 28, 9, 0)
+        assert task.end_at == datetime(2030, 11, 28, 9, 30)
 
 
 def test_authenticated_student_public_task_lookup_returns_own_status(
@@ -130,6 +177,8 @@ def test_authenticated_student_public_task_lookup_returns_own_status(
     assert data["id"] == task_id
     assert data["public_id"] == public_id
     assert data["course_name"] == "计算机网络"
+    assert data["start_at"].endswith("Z")
+    assert data["end_at"].endswith("Z")
     assert data["state"] == "open"
     assert data["can_check_in"] is True
     assert data["remaining_seconds"] > 0

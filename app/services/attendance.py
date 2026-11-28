@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from time import monotonic, sleep
 
 from flask import current_app, g
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -10,6 +11,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from ..extensions import db
 from ..models import (
     AttendanceAttempt,
+    AttendanceIdempotency,
     AttendanceRecord,
     AttendanceTask,
     AuditLog,
@@ -23,10 +25,13 @@ from ..models import (
 from .crypto import TemplateCipher, TemplateDecryptionError
 from .face import (
     FaceValidationError,
+    ImageValidationError,
     ModelUnavailableError,
     create_face_engine,
     normalize_embedding,
+    validate_image_bytes,
 )
+from .time import utc_isoformat
 
 
 @dataclass(frozen=True)
@@ -70,7 +75,7 @@ def task_state(task: AttendanceTask, now: datetime) -> str:
 
 
 def _isoformat(value: datetime | None) -> str | None:
-    return value.isoformat() if value is not None else None
+    return utc_isoformat(value)
 
 
 def _result_data(result: CheckInResult) -> dict:
@@ -110,61 +115,6 @@ def _record_result(
     )
 
 
-def _attempt_result(attempt: AttendanceAttempt) -> CheckInResult:
-    if attempt.result_status == "present":
-        record = db.session.execute(
-            db.select(AttendanceRecord).filter_by(
-                task_id=attempt.task_id,
-                student_id=attempt.student_id,
-            )
-        ).scalar_one_or_none()
-        if record is not None:
-            return _record_result(record, request_id=attempt.request_id)
-    error_code = attempt.error_code or 30005
-    return CheckInResult(
-        code=error_code,
-        message="人脸识别失败",
-        status=attempt.result_status,
-        http_status=422,
-        similarity=attempt.similarity,
-        request_id=attempt.request_id,
-    )
-
-
-def _persist_failed_attempt(
-    *,
-    task_id: int,
-    student_id: int,
-    status: str,
-    error_code: int,
-    similarity: float | None,
-    request_id: str,
-) -> CheckInResult:
-    attempt = AttendanceAttempt(
-        task_id=task_id,
-        student_id=student_id,
-        attempted_at=utcnow(),
-        result_status=status,
-        error_code=error_code,
-        similarity=similarity,
-        request_id=request_id,
-    )
-    db.session.add(attempt)
-    db.session.commit()
-    message = {
-        30003: "人脸图片不可用",
-        30005: "人脸相似度不足",
-    }.get(error_code, "人脸识别失败")
-    return CheckInResult(
-        code=error_code,
-        message=message,
-        status=status,
-        http_status=422,
-        similarity=similarity,
-        request_id=request_id,
-    )
-
-
 def _try_existing_record(
     task_id: int,
     student_id: int,
@@ -181,12 +131,402 @@ def _try_existing_record(
     return _record_result(record, request_id=request_id)
 
 
+def _idempotency_row(
+    task_id: int, student_id: int, idempotency_key: str
+) -> AttendanceIdempotency | None:
+    return db.session.execute(
+        db.select(AttendanceIdempotency).filter_by(
+            task_id=task_id,
+            student_id=student_id,
+            idempotency_key=idempotency_key,
+        )
+    ).scalar_one_or_none()
+
+
+def _idempotency_result(
+    row: AttendanceIdempotency,
+) -> CheckInResult | None:
+    if row.state != "complete":
+        return None
+    return CheckInResult(
+        code=int(row.response_code),
+        message=str(row.response_message),
+        status=str(row.response_status),
+        http_status=int(row.response_http_status),
+        duplicate=bool(row.response_duplicate),
+        checked_at=row.checked_at,
+        similarity=row.similarity,
+        model_version=row.model_version,
+        source=row.source,
+        request_id=row.idempotency_key,
+    )
+
+
+def _wait_for_idempotency(
+    task_id: int, student_id: int, idempotency_key: str
+) -> CheckInResult:
+    timeout = float(current_app.config.get("IDEMPOTENCY_WAIT_SECONDS", 30))
+    deadline = monotonic() + timeout
+    while True:
+        row = _idempotency_row(task_id, student_id, idempotency_key)
+        result = _idempotency_result(row) if row is not None else None
+        db.session.rollback()
+        if result is not None:
+            return result
+        if monotonic() >= deadline:
+            return CheckInResult(
+                20006,
+                "签到请求仍在处理中",
+                "processing",
+                http_status=409,
+                request_id=idempotency_key,
+            )
+        sleep(0.02)
+
+
+def _claim_idempotency(
+    task_id: int, student_id: int, idempotency_key: str
+) -> tuple[int | None, CheckInResult | None]:
+    row = AttendanceIdempotency(
+        task_id=task_id,
+        student_id=student_id,
+        idempotency_key=idempotency_key,
+        state="pending",
+    )
+    db.session.add(row)
+    try:
+        db.session.flush()
+        row_id = row.id
+        db.session.commit()
+        return row_id, None
+    except IntegrityError:
+        db.session.rollback()
+        return (
+            None,
+            _wait_for_idempotency(task_id, student_id, idempotency_key),
+        )
+
+
+def _complete_idempotency(
+    row: AttendanceIdempotency,
+    result: CheckInResult,
+    *,
+    attempt_id: int | None = None,
+) -> None:
+    row.state = "complete"
+    row.attempt_id = attempt_id
+    row.response_code = result.code
+    row.response_message = result.message
+    row.response_status = result.status
+    row.response_http_status = result.http_status
+    row.response_duplicate = result.duplicate
+    row.checked_at = result.checked_at
+    row.similarity = result.similarity
+    row.model_version = result.model_version
+    row.source = result.source
+    row.completed_at = utcnow()
+
+
+def _finish_without_attempt(
+    idempotency_id: int, result: CheckInResult
+) -> CheckInResult:
+    try:
+        row = db.session.get(AttendanceIdempotency, idempotency_id)
+        if row is None:
+            db.session.rollback()
+            return CheckInResult(
+                50002,
+                "服务器内部错误",
+                "error",
+                http_status=500,
+                request_id=result.request_id,
+            )
+        _complete_idempotency(row, result)
+        db.session.commit()
+        return result
+    except SQLAlchemyError:
+        db.session.rollback()
+        return CheckInResult(
+            50002,
+            "服务器内部错误",
+            "error",
+            http_status=500,
+            request_id=result.request_id,
+        )
+
+
+def _persist_failed_attempt(
+    *,
+    idempotency_id: int,
+    task_id: int,
+    student_id: int,
+    status: str,
+    error_code: int,
+    similarity: float | None,
+    request_id: str,
+) -> CheckInResult:
+    message = {
+        30003: "人脸图片不可用",
+        30005: "人脸相似度不足",
+        50001: "识别服务暂不可用",
+    }.get(error_code, "人脸识别失败")
+    http_status = 503 if error_code == 50001 else 422
+    result = CheckInResult(
+        code=error_code,
+        message=message,
+        status=status,
+        http_status=http_status,
+        similarity=similarity,
+        request_id=request_id,
+    )
+    try:
+        attempt = AttendanceAttempt(
+            task_id=task_id,
+            student_id=student_id,
+            attempted_at=utcnow(),
+            result_status=status,
+            error_code=error_code,
+            similarity=similarity,
+            request_id=request_id,
+        )
+        db.session.add(attempt)
+        db.session.flush()
+        row = db.session.get(AttendanceIdempotency, idempotency_id)
+        if row is None:
+            db.session.rollback()
+            return CheckInResult(
+                50002,
+                "服务器内部错误",
+                "error",
+                http_status=500,
+                request_id=request_id,
+            )
+        _complete_idempotency(row, result, attempt_id=attempt.id)
+        db.session.commit()
+        return result
+    except SQLAlchemyError:
+        db.session.rollback()
+        return CheckInResult(
+            50002,
+            "服务器内部错误",
+            "error",
+            http_status=500,
+            request_id=request_id,
+        )
+
+
+def _begin_immediate() -> None:
+    db.session.rollback()
+    if db.engine.dialect.name == "sqlite":
+        db.session.execute(db.text("BEGIN IMMEDIATE"))
+    else:
+        db.session.begin()
+
+
+def _final_precondition_result(
+    *,
+    task_id: int,
+    student_id: int,
+    notice_version: str,
+    model_version: str,
+    template_ids: list[int],
+    now: datetime,
+) -> CheckInResult | None:
+    task = db.session.get(AttendanceTask, task_id)
+    if task is None:
+        return CheckInResult(20003, "任务已取消", "cancelled", http_status=409)
+    state = task_state(task, now)
+    if state == "scheduled":
+        return CheckInResult(20001, "任务未开始", state, http_status=409)
+    if state == "closed":
+        return CheckInResult(20002, "任务已结束", state, http_status=409)
+    if state == "cancelled":
+        return CheckInResult(20003, "任务已取消", state, http_status=409)
+
+    roster_link = db.session.execute(
+        db.select(ClassStudent.id).filter_by(
+            class_id=task.class_id,
+            student_id=student_id,
+            is_active=True,
+        )
+    ).scalar_one_or_none()
+    if roster_link is None:
+        return CheckInResult(
+            20004, "不在考勤范围", "not_in_roster", http_status=403
+        )
+
+    consent = db.session.execute(
+        db.select(ConsentRecord.id).filter_by(
+            student_id=student_id,
+            notice_version=notice_version,
+            revoked_at=None,
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+    if consent is None:
+        return CheckInResult(
+            30006,
+            "未同意人脸处理",
+            "consent_missing",
+            http_status=409,
+        )
+
+    active_template = db.session.execute(
+        db.select(FaceTemplate.id)
+        .filter(
+            FaceTemplate.id.in_(template_ids),
+            FaceTemplate.status == "active",
+            FaceTemplate.model_version == model_version,
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+    if active_template is None:
+        return CheckInResult(
+            30004,
+            "无有效人脸模板",
+            "template_unavailable",
+            http_status=409,
+        )
+    return None
+
+
+def _write_success(
+    *,
+    idempotency_id: int,
+    task_id: int,
+    student_id: int,
+    idempotency_key: str,
+    notice_version: str,
+    model_version: str,
+    template_ids: list[int],
+    similarity: float,
+) -> CheckInResult:
+    try:
+        _begin_immediate()
+        now = utcnow()
+        precondition_result = _final_precondition_result(
+            task_id=task_id,
+            student_id=student_id,
+            notice_version=notice_version,
+            model_version=model_version,
+            template_ids=template_ids,
+            now=now,
+        )
+        row = db.session.get(AttendanceIdempotency, idempotency_id)
+        if row is None:
+            db.session.rollback()
+            return CheckInResult(
+                50002,
+                "服务器内部错误",
+                "error",
+                http_status=500,
+                request_id=idempotency_key,
+            )
+        if precondition_result is not None:
+            _complete_idempotency(row, precondition_result)
+            db.session.commit()
+            return precondition_result
+
+        existing = _try_existing_record(task_id, student_id, idempotency_key)
+        if existing is not None:
+            _complete_idempotency(row, existing)
+            db.session.commit()
+            return existing
+
+        checked_at = utcnow()
+        record = AttendanceRecord(
+            task_id=task_id,
+            student_id=student_id,
+            checked_at=checked_at,
+            similarity=similarity,
+            model_version=model_version,
+            status="present",
+            source="face_match",
+        )
+        attempt = AttendanceAttempt(
+            task_id=task_id,
+            student_id=student_id,
+            attempted_at=checked_at,
+            result_status="present",
+            similarity=similarity,
+            request_id=idempotency_key,
+        )
+        audit = AuditLog(
+            event_type="attendance.checkin",
+            actor_type="student",
+            actor_id=str(student_id),
+            resource_type="attendance_task",
+            resource_id=str(task_id),
+            result="success",
+            request_id=getattr(g, "request_id", None),
+            detail_json=json.dumps(
+                {
+                    "status": "present",
+                    "similarity": similarity,
+                    "model_version": model_version,
+                },
+                separators=(",", ":"),
+            ),
+        )
+        db.session.add_all([record, attempt, audit])
+        db.session.flush()
+        result = CheckInResult(
+            code=0,
+            message="签到成功",
+            status="present",
+            checked_at=checked_at,
+            similarity=similarity,
+            model_version=model_version,
+            source="face_match",
+            request_id=idempotency_key,
+        )
+        _complete_idempotency(row, result, attempt_id=attempt.id)
+        db.session.commit()
+        return result
+    except IntegrityError:
+        db.session.rollback()
+        existing = _try_existing_record(task_id, student_id, idempotency_key)
+        if existing is not None:
+            return _finish_without_attempt(idempotency_id, existing)
+        return CheckInResult(
+            50002,
+            "服务器内部错误",
+            "error",
+            http_status=500,
+            request_id=idempotency_key,
+        )
+    except SQLAlchemyError:
+        db.session.rollback()
+        return _finish_without_attempt(
+            idempotency_id,
+            CheckInResult(
+                50002,
+                "服务器内部错误",
+                "error",
+                http_status=500,
+                request_id=idempotency_key,
+            ),
+        )
+
+
 def check_in(
     student: Student,
     task: AttendanceTask,
     image_bytes: bytes,
     idempotency_key: str,
 ) -> CheckInResult:
+    task_id = task.id
+    student_id = student.id
+    prior_idempotency = _idempotency_row(
+        task_id, student_id, idempotency_key
+    )
+    if prior_idempotency is not None:
+        prior_result = _idempotency_result(prior_idempotency)
+        if prior_result is not None:
+            db.session.rollback()
+            return prior_result
+        return _wait_for_idempotency(task_id, student_id, idempotency_key)
+
     now = utcnow()
     state = task_state(task, now)
     if state == "scheduled":
@@ -225,6 +565,17 @@ def check_in(
         )
 
     try:
+        validate_image_bytes(image_bytes)
+    except ImageValidationError as exc:
+        return CheckInResult(
+            40001,
+            str(exc),
+            "invalid_image",
+            http_status=400,
+            request_id=idempotency_key,
+        )
+
+    try:
         engine = create_face_engine(current_app.config)
     except (RuntimeError, TypeError, ValueError, ModelUnavailableError):
         return CheckInResult(
@@ -252,17 +603,6 @@ def check_in(
             http_status=409,
         )
 
-    prior_attempt = db.session.execute(
-        db.select(AttendanceAttempt)
-        .filter_by(
-            task_id=task.id,
-            student_id=student.id,
-            request_id=idempotency_key,
-        )
-        .order_by(AttendanceAttempt.id)
-    ).scalars().first()
-    if prior_attempt is not None:
-        return _attempt_result(prior_attempt)
     existing = _try_existing_record(task.id, student.id, idempotency_key)
     if existing is not None:
         return existing
@@ -277,10 +617,15 @@ def check_in(
         }
         for template in compatible_templates
     ]
-    task_id = task.id
-    student_id = student.id
+    template_ids = [template.id for template in compatible_templates]
     # End the read transaction before potentially slow model inference.
     db.session.rollback()
+    idempotency_id, claimed_result = _claim_idempotency(
+        task_id, student_id, idempotency_key
+    )
+    if claimed_result is not None:
+        return claimed_result
+    assert idempotency_id is not None
 
     try:
         cipher = TemplateCipher(
@@ -302,17 +647,22 @@ def check_in(
                 normalize_embedding(stored["embedding"])
             )
     except (TemplateDecryptionError, KeyError, TypeError, ValueError):
-        return CheckInResult(
-            30004,
-            "无有效人脸模板",
-            "template_unavailable",
-            http_status=409,
+        return _finish_without_attempt(
+            idempotency_id,
+            CheckInResult(
+                30004,
+                "无有效人脸模板",
+                "template_unavailable",
+                http_status=409,
+                request_id=idempotency_key,
+            ),
         )
 
     try:
         candidate = normalize_embedding(engine.extract(image_bytes))
     except FaceValidationError:
         return _persist_failed_attempt(
+            idempotency_id=idempotency_id,
             task_id=task_id,
             student_id=student_id,
             status="recognition_failed",
@@ -320,19 +670,15 @@ def check_in(
             similarity=None,
             request_id=idempotency_key,
         )
-    except ModelUnavailableError:
-        return CheckInResult(
-            50001,
-            "识别服务暂不可用",
-            "recognition_failed",
-            http_status=503,
-        )
     except Exception:
-        return CheckInResult(
-            50001,
-            "识别服务暂不可用",
-            "recognition_failed",
-            http_status=503,
+        return _persist_failed_attempt(
+            idempotency_id=idempotency_id,
+            task_id=task_id,
+            student_id=student_id,
+            status="recognition_failed",
+            error_code=50001,
+            similarity=None,
+            request_id=idempotency_key,
         )
 
     similarity = max(
@@ -342,6 +688,7 @@ def check_in(
     threshold = float(current_app.config.get("FACE_MATCH_THRESHOLD", 0.75))
     if similarity < threshold:
         return _persist_failed_attempt(
+            idempotency_id=idempotency_id,
             task_id=task_id,
             student_id=student_id,
             status="recognition_failed",
@@ -350,76 +697,15 @@ def check_in(
             request_id=idempotency_key,
         )
 
-    checked_at = utcnow()
-    record = AttendanceRecord(
+    return _write_success(
+        idempotency_id=idempotency_id,
         task_id=task_id,
         student_id=student_id,
-        checked_at=checked_at,
-        similarity=similarity,
+        idempotency_key=idempotency_key,
+        notice_version=notice_version,
         model_version=engine.model_version,
-        status="present",
-        source="face_match",
-    )
-    attempt = AttendanceAttempt(
-        task_id=task_id,
-        student_id=student_id,
-        attempted_at=checked_at,
-        result_status="present",
+        template_ids=template_ids,
         similarity=similarity,
-        request_id=idempotency_key,
-    )
-    audit = AuditLog(
-        event_type="attendance.checkin",
-        actor_type="student",
-        actor_id=str(student_id),
-        resource_type="attendance_task",
-        resource_id=str(task_id),
-        result="success",
-        request_id=getattr(g, "request_id", None),
-        detail_json=json.dumps(
-            {
-                "status": "present",
-                "similarity": similarity,
-                "model_version": engine.model_version,
-            },
-            separators=(",", ":"),
-        ),
-    )
-    db.session.add_all([record, attempt, audit])
-    try:
-        db.session.commit()
-    except IntegrityError:
-        db.session.rollback()
-        existing = _try_existing_record(task_id, student_id, idempotency_key)
-        if existing is not None:
-            return existing
-        return CheckInResult(
-            50002,
-            "服务器内部错误",
-            "error",
-            http_status=500,
-        )
-    except SQLAlchemyError:
-        db.session.rollback()
-        existing = _try_existing_record(task_id, student_id, idempotency_key)
-        if existing is not None:
-            return existing
-        return CheckInResult(
-            50002,
-            "服务器内部错误",
-            "error",
-            http_status=500,
-        )
-
-    return CheckInResult(
-        code=0,
-        message="签到成功",
-        status="present",
-        checked_at=checked_at,
-        similarity=similarity,
-        model_version=engine.model_version,
-        source="face_match",
-        request_id=idempotency_key,
     )
 
 
@@ -432,30 +718,43 @@ def _adjustment_data(adjustment: ManualAdjustment | None) -> dict | None:
         "new_status": adjustment.new_status,
         "reason": adjustment.reason,
         "teacher_id": adjustment.teacher_id,
-        "created_at": adjustment.created_at.isoformat(),
+        "created_at": utc_isoformat(adjustment.created_at),
     }
 
 
-def attendance_rows(task_id: int) -> list[dict]:
-    task = db.session.get(AttendanceTask, task_id)
-    if task is None:
-        raise AttendanceOperationError(10004, "任务不存在", 404)
-
+def _attendance_rows_for_students(
+    task: AttendanceTask, student_ids: list[int] | None
+) -> list[dict]:
+    roster_statement = (
+        db.select(
+            ClassStudent.student_id,
+            Student.student_no,
+            Student.name,
+        )
+        .join(Student, Student.id == ClassStudent.student_id)
+        .filter(
+            ClassStudent.class_id == task.class_id,
+            ClassStudent.is_active.is_(True),
+        )
+    )
+    if student_ids is not None:
+        roster_statement = roster_statement.filter(
+            ClassStudent.student_id.in_(student_ids)
+        )
     roster = db.session.execute(
-        db.select(ClassStudent)
-        .filter_by(class_id=task.class_id, is_active=True)
+        roster_statement
         .order_by(ClassStudent.created_at, ClassStudent.id)
-    ).scalars().all()
-    student_ids = [link.student_id for link in roster]
-    if not student_ids:
+    ).all()
+    visible_student_ids = [row.student_id for row in roster]
+    if not visible_student_ids:
         return []
 
     records = {
         record.student_id: record
         for record in db.session.execute(
             db.select(AttendanceRecord).filter(
-                AttendanceRecord.task_id == task_id,
-                AttendanceRecord.student_id.in_(student_ids),
+                AttendanceRecord.task_id == task.id,
+                AttendanceRecord.student_id.in_(visible_student_ids),
             )
         ).scalars()
     }
@@ -463,8 +762,8 @@ def attendance_rows(task_id: int) -> list[dict]:
     for attempt in db.session.execute(
         db.select(AttendanceAttempt)
         .filter(
-            AttendanceAttempt.task_id == task_id,
-            AttendanceAttempt.student_id.in_(student_ids),
+            AttendanceAttempt.task_id == task.id,
+            AttendanceAttempt.student_id.in_(visible_student_ids),
         )
         .order_by(AttendanceAttempt.id)
     ).scalars():
@@ -474,8 +773,8 @@ def attendance_rows(task_id: int) -> list[dict]:
     for adjustment in db.session.execute(
         db.select(ManualAdjustment)
         .filter(
-            ManualAdjustment.task_id == task_id,
-            ManualAdjustment.student_id.in_(student_ids),
+            ManualAdjustment.task_id == task.id,
+            ManualAdjustment.student_id.in_(visible_student_ids),
         )
         .order_by(ManualAdjustment.id)
     ).scalars():
@@ -485,36 +784,38 @@ def attendance_rows(task_id: int) -> list[dict]:
     consented_ids = set(
         db.session.execute(
             db.select(ConsentRecord.student_id).filter(
-                ConsentRecord.student_id.in_(student_ids),
+                ConsentRecord.student_id.in_(visible_student_ids),
                 ConsentRecord.notice_version == notice_version,
                 ConsentRecord.revoked_at.is_(None),
             )
         ).scalars()
     )
-    templates: dict[int, list[FaceTemplate]] = {}
+    templates: dict[int, list[tuple[str, str]]] = {}
     for template in db.session.execute(
-        db.select(FaceTemplate).filter(
-            FaceTemplate.student_id.in_(student_ids)
+        db.select(
+            FaceTemplate.student_id,
+            FaceTemplate.status,
+            FaceTemplate.model_version,
+        ).filter(FaceTemplate.student_id.in_(visible_student_ids))
+    ).all():
+        templates.setdefault(template.student_id, []).append(
+            (template.status, template.model_version)
         )
-    ).scalars():
-        templates.setdefault(template.student_id, []).append(template)
 
     model_version = str(current_app.config.get("FACE_MODEL_VERSION", "mock-v1"))
     result = []
-    for link in roster:
-        student = link.student
-        record = records.get(student.id)
-        attempt = attempts.get(student.id)
-        adjustment = adjustments.get(student.id)
-        student_templates = templates.get(student.id, [])
+    for student in roster:
+        record = records.get(student.student_id)
+        attempt = attempts.get(student.student_id)
+        adjustment = adjustments.get(student.student_id)
+        student_templates = templates.get(student.student_id, [])
         usable_templates = [
             template
             for template in student_templates
-            if template.status == "active"
-            and template.model_version == model_version
+            if template[0] == "active" and template[1] == model_version
         ]
 
-        if student.id not in consented_ids:
+        if student.student_id not in consented_ids:
             computed_status = "consent_missing"
         elif not student_templates:
             computed_status = "unregistered"
@@ -539,13 +840,13 @@ def attendance_rows(task_id: int) -> list[dict]:
         )
         result.append(
             {
-                "student_id": student.id,
+                "student_id": student.student_id,
                 "student_no": student.student_no,
                 "name": student.name,
                 "status": status,
                 "source": source,
                 "checked_at": (
-                    record.checked_at.isoformat() if record is not None else None
+                    utc_isoformat(record.checked_at) if record is not None else None
                 ),
                 "similarity": (
                     record.similarity if record is not None else None
@@ -554,7 +855,7 @@ def attendance_rows(task_id: int) -> list[dict]:
                     record.model_version if record is not None else None
                 ),
                 "last_attempt_at": (
-                    attempt.attempted_at.isoformat()
+                    utc_isoformat(attempt.attempted_at)
                     if attempt is not None
                     else None
                 ),
@@ -568,6 +869,21 @@ def attendance_rows(task_id: int) -> list[dict]:
             }
         )
     return result
+
+
+def attendance_rows(task_id: int) -> list[dict]:
+    task = db.session.get(AttendanceTask, task_id)
+    if task is None:
+        raise AttendanceOperationError(10004, "任务不存在", 404)
+    return _attendance_rows_for_students(task, None)
+
+
+def attendance_status(task_id: int, student_id: int) -> str | None:
+    task = db.session.get(AttendanceTask, task_id)
+    if task is None:
+        raise AttendanceOperationError(10004, "任务不存在", 404)
+    rows = _attendance_rows_for_students(task, [student_id])
+    return rows[0]["status"] if rows else None
 
 
 def adjust_attendance(
@@ -598,16 +914,13 @@ def adjust_attendance(
     if roster_link is None:
         raise AttendanceOperationError(10004, "学生不在应到名单中", 404)
 
-    current = next(
-        (row for row in attendance_rows(task_id) if row["student_id"] == student_id),
-        None,
-    )
-    if current is None:
+    current_status = attendance_status(task_id, student_id)
+    if current_status is None:
         raise AttendanceOperationError(10004, "学生不在应到名单中", 404)
     adjustment = ManualAdjustment(
         task_id=task_id,
         student_id=student_id,
-        old_status=current["status"],
+        old_status=current_status,
         new_status=normalized_status,
         reason=normalized_reason,
         teacher_id=teacher_id,
@@ -623,7 +936,7 @@ def adjust_attendance(
         detail_json=json.dumps(
             {
                 "student_id": student_id,
-                "old_status": current["status"],
+                "old_status": current_status,
                 "new_status": normalized_status,
                 "reason": normalized_reason,
             },

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import datetime
 from io import BytesIO
 
 from openpyxl import Workbook
@@ -11,6 +10,7 @@ from openpyxl.utils import get_column_letter
 from .extensions import db
 from .models import AttendanceTask
 from .services.attendance import AttendanceOperationError, attendance_rows
+from .services.time import shanghai_isoformat
 
 
 STATUS_LABELS = {
@@ -57,10 +57,7 @@ def _safe_text(value) -> str | None:
 
 
 def _display_time(value: str | None) -> str | None:
-    if not value:
-        return None
-    parsed = datetime.fromisoformat(value)
-    return parsed.strftime("%Y-%m-%d %H:%M:%S")
+    return shanghai_isoformat(value)
 
 
 def export_attendance(task_id: int) -> bytes:

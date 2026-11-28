@@ -25,7 +25,8 @@ class Config:
     SESSION_COOKIE_SECURE = (
         os.getenv("SESSION_COOKIE_SECURE", "true").lower() == "true"
     )
-    MAX_CONTENT_LENGTH = 5 * 1024 * 1024
+    # Leave room for multipart framing while enforcing a 5 MiB image payload.
+    MAX_CONTENT_LENGTH = 6 * 1024 * 1024
     WECHAT_APP_ID = os.getenv("WECHAT_APP_ID")
     WECHAT_APP_SECRET = os.getenv("WECHAT_APP_SECRET")
     WECHAT_MODE = os.getenv("WECHAT_MODE", "live")

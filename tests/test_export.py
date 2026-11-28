@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from io import BytesIO
 
 from openpyxl import load_workbook
@@ -174,3 +175,43 @@ def test_export_route_rejects_non_owner(app, logged_in_client):
 
     assert response.status_code == 404
     assert response.get_json()["code"] == 10004
+
+
+def test_export_renders_known_utc_timestamp_as_asia_shanghai(app):
+    configure_attendance_services(app)
+    class_id = create_class(app, class_code="EXPORT-TZ")
+    student_id = create_student(
+        app, class_id=class_id, student_no="EXPORT-TZ-1", name="时区学生"
+    )
+    task_id, _ = create_task(app, class_id=class_id)
+    known_utc = datetime(2026, 11, 28, 1, 2, 3, tzinfo=timezone.utc)
+    with app.app_context():
+        db.session.add(
+            ConsentRecord(
+                student_id=student_id,
+                notice_version="2026-11-28-v1",
+                granted_at=known_utc,
+            )
+        )
+        db.session.add(
+            AttendanceRecord(
+                task_id=task_id,
+                student_id=student_id,
+                checked_at=known_utc,
+                similarity=0.99,
+                model_version="mock-v1",
+                status="present",
+                source="face_match",
+            )
+        )
+        db.session.commit()
+    create_encrypted_template(app, student_id=student_id)
+
+    with app.app_context():
+        workbook = load_workbook(
+            BytesIO(export_attendance(task_id)), data_only=False
+        )
+
+    assert workbook.active.cell(row=2, column=8).value == (
+        "2026-11-28 09:02:03+08:00"
+    )

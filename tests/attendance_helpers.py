@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import secrets
 from datetime import datetime, timedelta
+
+from PIL import Image
 
 from app.extensions import db
 from app.models import (
@@ -21,6 +24,20 @@ from app.services.face import MockFaceEngine
 
 
 TEST_TEMPLATE_KEY = bytes(range(32))
+
+
+def make_test_image(
+    marker: bytes | str = b"default",
+    *,
+    image_format: str = "PNG",
+    size: tuple[int, int] = (8, 8),
+) -> bytes:
+    """Return a deterministic, genuinely encoded image for route tests."""
+    marker_bytes = marker.encode("utf-8") if isinstance(marker, str) else marker
+    digest = hashlib.blake2b(marker_bytes, digest_size=3).digest()
+    stream = io.BytesIO()
+    Image.new("RGB", size, tuple(digest)).save(stream, format=image_format)
+    return stream.getvalue()
 
 
 def configure_attendance_services(app) -> None:

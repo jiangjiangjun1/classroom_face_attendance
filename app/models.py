@@ -186,6 +186,45 @@ class AttendanceAttempt(db.Model):
     student = db.relationship("Student")
 
 
+class AttendanceIdempotency(db.Model):
+    __tablename__ = "attendance_idempotency"
+    __table_args__ = (
+        UniqueConstraint("task_id", "student_id", "idempotency_key"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    task_id = db.Column(
+        db.Integer,
+        db.ForeignKey("attendance_task.id"),
+        nullable=False,
+        index=True,
+    )
+    student_id = db.Column(
+        db.Integer,
+        db.ForeignKey("student.id"),
+        nullable=False,
+        index=True,
+    )
+    idempotency_key = db.Column(db.String(64), nullable=False)
+    state = db.Column(db.String(16), nullable=False, default="pending")
+    attempt_id = db.Column(db.Integer, db.ForeignKey("attendance_attempt.id"))
+    response_code = db.Column(db.Integer)
+    response_message = db.Column(db.Text)
+    response_status = db.Column(db.String(40))
+    response_http_status = db.Column(db.Integer)
+    response_duplicate = db.Column(db.Boolean)
+    checked_at = db.Column(db.DateTime(timezone=True))
+    similarity = db.Column(db.Float)
+    model_version = db.Column(db.String(80))
+    source = db.Column(db.String(32))
+    created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
+    completed_at = db.Column(db.DateTime(timezone=True))
+
+    task = db.relationship("AttendanceTask")
+    student = db.relationship("Student")
+    attempt = db.relationship("AttendanceAttempt")
+
+
 class AttendanceRecord(db.Model):
     __tablename__ = "attendance_record"
     __table_args__ = (UniqueConstraint("task_id", "student_id"),)

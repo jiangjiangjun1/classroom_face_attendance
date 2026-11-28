@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from sqlalchemy import event
+
 from app.extensions import db
 from app.models import (
     AttendanceAttempt,
@@ -305,7 +307,7 @@ def test_manual_adjustments_are_append_only_and_use_latest_state(
         assert row["adjustment"]["id"] == adjustments[-1].id
 
 
-def test_manual_present_preserves_original_record_and_timestamp(
+def test_manual_revocation_preserves_original_record_and_timestamp(
     app, logged_in_client
 ):
     configure_attendance_services(app)
@@ -334,8 +336,89 @@ def test_manual_present_preserves_original_record_and_timestamp(
         assert record.checked_at == original_checked_at
         row = attendance_rows(task_id)[0]
         assert row["status"] == "revoked"
-        assert row["checked_at"] == original_checked_at.isoformat()
+        assert row["checked_at"].startswith(original_checked_at.isoformat())
+        assert row["checked_at"].endswith("Z")
         assert row["adjustment"]["reason"] == "误识别纠错"
+
+
+def test_manual_present_overrides_absent_without_creating_face_record(
+    app, logged_in_client
+):
+    configure_attendance_services(app)
+    class_id = create_class(app, class_code="ADJUST-PRESENT")
+    student_id = create_student(
+        app, class_id=class_id, student_no="ADJUST-PRESENT", name="补签学生"
+    )
+    _grant_current_consent(app, student_id)
+    create_encrypted_template(app, student_id=student_id)
+    task_id, _ = create_task(app, class_id=class_id)
+
+    response = logged_in_client.post(
+        f"/api/v1/tasks/{task_id}/students/{student_id}/adjust",
+        json={"target_status": "present", "reason": "教师确认到场"},
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 200
+    with app.app_context():
+        assert db.session.execute(db.select(AttendanceRecord)).all() == []
+        row = attendance_rows(task_id)[0]
+        assert row["status"] == "present"
+        assert row["source"] == "manual"
+        assert row["adjustment"]["old_status"] == "absent"
+        assert row["adjustment"]["new_status"] == "present"
+
+
+def test_attendance_rows_project_template_metadata_without_ciphertext_or_n_plus_one(
+    app,
+):
+    task_id, _, _ = _status_fixture(app, prefix="PROJECTION")
+    statements = []
+
+    def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement)
+
+    with app.app_context():
+        event.listen(db.engine, "before_cursor_execute", capture)
+        try:
+            attendance_rows(task_id)
+        finally:
+            event.remove(db.engine, "before_cursor_execute", capture)
+
+    template_queries = [
+        statement
+        for statement in statements
+        if "FROM face_template" in statement
+    ]
+    student_queries = [
+        statement
+        for statement in statements
+        if "FROM class_student JOIN student" in statement
+    ]
+    assert template_queries
+    assert all("encrypted_blob" not in statement for statement in template_queries)
+    assert len(student_queries) == 1
+
+
+def test_result_timestamps_have_explicit_utc_offsets(app):
+    task_id, _, _ = _status_fixture(app, prefix="TIMESTAMPS")
+
+    with app.app_context():
+        rows = attendance_rows(task_id)
+
+    timestamp_values = [
+        row[key]
+        for row in rows
+        for key in ("checked_at", "last_attempt_at")
+        if row[key] is not None
+    ]
+    timestamp_values.extend(
+        row["adjustment"]["created_at"]
+        for row in rows
+        if row["adjustment"] is not None
+    )
+    assert timestamp_values
+    assert all(value.endswith("Z") for value in timestamp_values)
 
 
 def test_adjustment_validates_target_reason_and_roster(

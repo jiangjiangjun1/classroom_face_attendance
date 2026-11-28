@@ -2,13 +2,22 @@ from __future__ import annotations
 
 import hashlib
 import math
+import warnings
 from abc import ABC, abstractmethod
 from io import BytesIO
 from pathlib import Path
 
 
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_IMAGE_DIMENSION = 4096
+
+
 class FaceValidationError(ValueError):
     """Raised when a face embedding violates the 128D feature contract."""
+
+
+class ImageValidationError(ValueError):
+    """Raised when an uploaded image is unsafe or outside the image contract."""
 
 
 class ModelUnavailableError(RuntimeError):
@@ -33,6 +42,39 @@ def normalize_embedding(values: list[float]) -> list[float]:
     if norm <= 1e-12:
         raise FaceValidationError("face embedding must have a non-zero norm")
     return [value / norm for value in embedding]
+
+
+def validate_image_bytes(image_bytes: bytes) -> None:
+    """Validate format, byte size, and decoded dimensions before inference."""
+    if len(image_bytes) > MAX_IMAGE_BYTES:
+        raise ImageValidationError("图片不能超过 5 MB")
+
+    try:
+        from PIL import Image, UnidentifiedImageError
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(BytesIO(image_bytes)) as image:
+                if image.format not in {"JPEG", "PNG"}:
+                    raise ImageValidationError("仅支持 JPEG 或 PNG")
+                width, height = image.size
+                if (
+                    width <= 0
+                    or height <= 0
+                    or width > MAX_IMAGE_DIMENSION
+                    or height > MAX_IMAGE_DIMENSION
+                ):
+                    raise ImageValidationError("图片宽高不能超过 4096 像素")
+                image.load()
+    except ImageValidationError:
+        raise
+    except (
+        Image.DecompressionBombError,
+        Image.DecompressionBombWarning,
+    ) as exc:
+        raise ImageValidationError("图片尺寸异常") from exc
+    except (UnidentifiedImageError, OSError, SyntaxError, ValueError) as exc:
+        raise ImageValidationError("图片内容无法识别") from exc
 
 
 class MockFaceEngine(FaceEngine):
