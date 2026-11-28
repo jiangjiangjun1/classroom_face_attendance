@@ -29,7 +29,19 @@ class Config:
     WECHAT_APP_ID = os.getenv("WECHAT_APP_ID")
     WECHAT_APP_SECRET = os.getenv("WECHAT_APP_SECRET")
     WECHAT_MODE = os.getenv("WECHAT_MODE", "live")
+    WECHAT_ALLOW_MOCK = os.getenv("WECHAT_ALLOW_MOCK", "false").lower() == "true"
+    ENROLLMENT_TOKEN_TTL_SECONDS = int(
+        os.getenv("ENROLLMENT_TOKEN_TTL_SECONDS", "600")
+    )
+    ENROLLMENT_TOKEN_HASH_KEY = os.getenv("ENROLLMENT_TOKEN_HASH_KEY")
+    CONSENT_NOTICE_VERSION = os.getenv(
+        "CONSENT_NOTICE_VERSION", "2026-11-28-v1"
+    )
     FACE_ENGINE = os.getenv("FACE_ENGINE", "mobilenet")
+    FACE_ALLOW_MOCK = os.getenv("FACE_ALLOW_MOCK", "false").lower() == "true"
     FACE_MODEL_WEIGHTS = os.getenv("FACE_MODEL_WEIGHTS")
+    FACE_MODEL_VERSION = os.getenv(
+        "FACE_MODEL_VERSION", "mobilenetv2-face-128-v1"
+    )
     FACE_MATCH_THRESHOLD = float(os.getenv("FACE_MATCH_THRESHOLD", "0.75"))
     TEMPLATE_AES_KEY = os.getenv("TEMPLATE_AES_KEY")

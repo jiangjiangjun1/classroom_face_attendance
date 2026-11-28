@@ -81,6 +81,51 @@ evidence, changed files, tests, commit, and concerns to:
 .superpowers/sdd/2026-11-28-backend-implementation/task-2-report.md
 ```
 
+### 2026-11-28: Task 2 implementation and verification
+
+Status: complete with documented operational concerns.
+
+- Implemented deterministic/configurable WeChat exchange, one-time HMAC-hashed
+  enrollment tokens, atomic one-to-one student binding, student session
+  authentication, versioned consent, revocable template lifecycle, 128D
+  normalized face extraction, lazy configured MobileNetV2 loading, and
+  AES-256-GCM template encryption with student/model-version AAD.
+- Added the plan-ruling teacher endpoint `POST /api/v1/enrollment-tokens` and
+  restricted issuance to students in the authenticated teacher's active classes.
+- Strict TDD RED/GREEN evidence is recorded in the Task 2 report. Additional
+  focused failures covered token-service transaction persistence, multi-class
+  token issuance, a missing `FaceEngine` interface, and token-gated re-enrollment
+  after consent revocation.
+- Focused verification:
+
+```text
+.venv/bin/python -m pytest -q tests/test_student_identity.py tests/test_face_enrollment.py tests/test_crypto.py
+```
+
+Result:
+
+```text
+25 passed
+```
+
+- Full verification:
+
+```text
+.venv/bin/python -m pytest -q
+```
+
+Result:
+
+```text
+46 passed
+```
+
+- Compilation and `git diff --check` passed.
+- Tests use the mock face engine and make no model-accuracy claim. Real model
+  weights, optional runtime dependencies, and concurrency hardening remain
+  deployment concerns recorded in the Task 2 report.
+- User-owned `outputs/` and `tools/` remained untracked and untouched.
+
 ## Final Acceptance Checklist
 
 - [ ] Task 2 implementation and scoped review complete.

@@ -31,11 +31,17 @@ def create_app(config: dict | None = None) -> Flask:
 
     from .routes.auth import bp as auth_bp
     from .routes.classes import bp as classes_bp
+    from .routes.faces import bp as faces_bp
     from .routes.roster import bp as roster_bp
+    from .routes.student import bp as student_bp
+    from .routes.tokens import bp as enrollment_tokens_bp
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(classes_bp)
+    app.register_blueprint(faces_bp)
     app.register_blueprint(roster_bp)
+    app.register_blueprint(student_bp)
+    app.register_blueprint(enrollment_tokens_bp)
 
     @app.before_request
     def attach_request_id():

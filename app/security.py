@@ -8,7 +8,7 @@ from flask import g, request, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from .extensions import db
-from .models import Teacher
+from .models import Student, Teacher, WechatIdentity
 from .responses import json_response
 
 
@@ -89,6 +89,41 @@ def login_required(view):
             return json_response(
                 10003, "请先修改初始密码", http_status=403
             )
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def wechat_session_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not session.get("student_openid"):
+            return json_response(10002, "微信登录失效", http_status=401)
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def student_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        openid = session.get("student_openid")
+        student_id = session.get("student_id")
+        if not openid or not student_id:
+            return json_response(10002, "学生身份未绑定", http_status=401)
+        identity = db.session.execute(
+            db.select(WechatIdentity).filter_by(
+                student_id=student_id, openid=openid
+            )
+        ).scalar_one_or_none()
+        if not identity:
+            session.pop("student_id", None)
+            return json_response(10002, "学生身份未绑定", http_status=401)
+        student = db.session.get(Student, identity.student_id)
+        if not student or student.status != "active":
+            return json_response(10002, "学生账号不可用", http_status=401)
+        g.student = student
+        g.wechat_identity = identity
         return view(*args, **kwargs)
 
     return wrapped
