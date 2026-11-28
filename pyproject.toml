@@ -1,0 +1,22 @@
+[project]
+name = "classroom-face-attendance"
+version = "0.1.0"
+description = "Flask backend for the classroom face attendance system"
+requires-python = ">=3.12"
+dependencies = [
+  "Flask>=3.1,<4",
+  "Flask-SQLAlchemy>=3.1,<4",
+  "SQLAlchemy>=2.0,<3",
+  "cryptography>=45,<49",
+  "openpyxl>=3.1,<4",
+  "python-dotenv>=1,<2",
+]
+
+[project.optional-dependencies]
+test = [
+  "pytest>=8,<10",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

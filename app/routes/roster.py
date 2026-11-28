@@ -1,0 +1,141 @@
+from io import BytesIO
+
+from flask import Blueprint, g, request
+from openpyxl import load_workbook
+
+from ..extensions import db
+from ..models import ClassGroup, ClassStudent, Student
+from ..responses import json_response
+from ..security import csrf_required, login_required
+
+
+bp = Blueprint("roster", __name__, url_prefix="/api/v1/classes")
+
+
+def _owned_class(class_id: int) -> ClassGroup | None:
+    return db.session.execute(
+        db.select(ClassGroup).filter_by(
+            id=class_id, teacher_id=g.teacher.id, is_active=True
+        )
+    ).scalar_one_or_none()
+
+
+def _roster_data(link: ClassStudent) -> dict:
+    student = link.student
+    return {
+        "student_id": student.id,
+        "student_no": student.student_no,
+        "name": student.name,
+        "status": student.status,
+    }
+
+
+@bp.get("/<int:class_id>/roster")
+@login_required
+def list_roster(class_id: int):
+    class_group = _owned_class(class_id)
+    if not class_group:
+        return json_response(10004, "班级不存在", http_status=404)
+    rows = db.session.execute(
+        db.select(ClassStudent)
+        .filter_by(class_id=class_id, is_active=True)
+        .order_by(ClassStudent.created_at)
+    ).scalars()
+    return json_response(data=[_roster_data(row) for row in rows])
+
+
+@bp.post("/<int:class_id>/roster/import")
+@login_required
+@csrf_required
+def import_roster(class_id: int):
+    class_group = _owned_class(class_id)
+    if not class_group:
+        return json_response(10004, "班级不存在", http_status=404)
+
+    upload = request.files.get("file")
+    if not upload or not upload.filename:
+        return json_response(10001, "请选择 Excel 文件", http_status=400)
+    if not upload.filename.lower().endswith(".xlsx"):
+        return json_response(10001, "仅支持 .xlsx 文件", http_status=400)
+
+    try:
+        workbook = load_workbook(BytesIO(upload.read()), read_only=True, data_only=True)
+        sheet = workbook.active
+        rows = list(sheet.iter_rows(values_only=True))
+    except Exception:
+        return json_response(10001, "Excel 文件无法读取", http_status=400)
+
+    if not rows:
+        return json_response(10001, "名单为空", http_status=400)
+    headers = [str(value).strip() if value is not None else "" for value in rows[0]]
+    try:
+        student_no_index = headers.index("学号")
+        name_index = headers.index("姓名")
+    except ValueError:
+        return json_response(10001, "表头必须包含学号和姓名", http_status=400)
+
+    parsed: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for row_number, row in enumerate(rows[1:], start=2):
+        if not row or all(value is None or str(value).strip() == "" for value in row):
+            continue
+        student_no = (
+            str(row[student_no_index]).strip()
+            if student_no_index < len(row) and row[student_no_index] is not None
+            else ""
+        )
+        name = (
+            str(row[name_index]).strip()
+            if name_index < len(row) and row[name_index] is not None
+            else ""
+        )
+        if not student_no:
+            return json_response(
+                10001, f"第 {row_number} 行学号不能为空", http_status=400
+            )
+        if not name:
+            return json_response(
+                10001, f"第 {row_number} 行姓名不能为空", http_status=400
+            )
+        if student_no in seen:
+            return json_response(
+                10001, f"第 {row_number} 行学号在文件中重复", http_status=400
+            )
+        seen.add(student_no)
+        parsed.append((student_no, name))
+
+    imported = 0
+    skipped = 0
+    for student_no, name in parsed:
+        student = db.session.execute(
+            db.select(Student).filter_by(student_no=student_no)
+        ).scalar_one_or_none()
+        if student is None:
+            student = Student(student_no=student_no, name=name)
+            db.session.add(student)
+            db.session.flush()
+        elif student.name != name:
+            return json_response(
+                10001,
+                f"第 {student_no} 名学生的姓名与已有记录不一致",
+                http_status=409,
+            )
+        existing_link = db.session.execute(
+            db.select(ClassStudent).filter_by(
+                class_id=class_id, student_id=student.id
+            )
+        ).scalar_one_or_none()
+        if existing_link:
+            if not existing_link.is_active:
+                existing_link.is_active = True
+                imported += 1
+            else:
+                skipped += 1
+            continue
+        db.session.add(ClassStudent(class_id=class_id, student_id=student.id))
+        imported += 1
+
+    db.session.commit()
+    return json_response(
+        data={"imported": imported, "skipped": skipped, "class_id": class_id}
+    )
