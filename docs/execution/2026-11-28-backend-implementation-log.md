@@ -169,8 +169,19 @@ Result:
 46 passed in 12.49s
 ```
 
-- No remote push was performed. User-owned `outputs/`, `tools/`, `.codegraph/`,
-  and `.cursor/` files remained untracked.
+- User-owned `outputs/`, `tools/`, `.codegraph/`, and `.cursor/` files remained
+  untracked.
+
+### 2026-11-28: Remote push and pull request
+
+- Pushed pre-implementation commit `3fbbfce` as remote `main`.
+- Pushed `codex/backend-integration` and `codex/backend-implementation`.
+- Opened pull request #1 from `codex/backend-integration` to `main`:
+  https://github.com/jiangjiangjun1/classroom_face_attendance/pull/1
+- The pull request remains open and waiting for maintainer review and merge.
+- Local `main` still contains the earlier local integration merge commits; they
+  were not pushed. Remote `main` remains at `3fbbfce` so the pull request has a
+  real implementation diff.
 
 ## Final Acceptance Checklist
 
