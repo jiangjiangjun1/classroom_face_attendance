@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
+import pytest
 from sqlalchemy import event
 
 from app.extensions import db
@@ -11,6 +12,7 @@ from app.models import (
     ClassGroup,
     ClassStudent,
     ConsentRecord,
+    EnrollmentToken,
     FaceTemplate,
     Student,
     Teacher,
@@ -104,6 +106,110 @@ def _add_student_state(app, class_id: int, student_id: int) -> None:
             ]
         )
         db.session.commit()
+
+
+def _bound_enrolled_student(
+    app,
+    *,
+    teacher_id: int | None = None,
+    consent_notice_version: str | None = "notice-current",
+):
+    app.config["CONSENT_NOTICE_VERSION"] = "notice-current"
+    class_id = create_class(
+        app,
+        class_code="LIFECYCLE-CLASS",
+        teacher_id=teacher_id,
+    )
+    student_id = create_student(
+        app,
+        class_id=class_id,
+        student_no="LIFECYCLE-001",
+        name="生命周期学生",
+    )
+    openid = f"lifecycle-openid-{student_id}"
+    with app.app_context():
+        db.session.add(
+            WechatIdentity(student_id=student_id, openid=openid)
+        )
+        if consent_notice_version is not None:
+            db.session.add(
+                ConsentRecord(
+                    student_id=student_id,
+                    notice_version=consent_notice_version,
+                    granted_at=_timestamp(10),
+                )
+            )
+        db.session.add_all(
+            [
+                FaceTemplate(
+                    student_id=student_id,
+                    encrypted_blob="LIFECYCLE-CIPHERTEXT-SECRET",
+                    nonce="LIFECYCLE-NONCE-SECRET",
+                    tag="LIFECYCLE-TAG-SECRET",
+                    model_version="mock-v1",
+                    sample_no=1,
+                    status="active",
+                ),
+                FaceTemplate(
+                    student_id=student_id,
+                    encrypted_blob="LIFECYCLE-INACTIVE-CIPHERTEXT-SECRET",
+                    nonce="LIFECYCLE-INACTIVE-NONCE-SECRET",
+                    tag="LIFECYCLE-INACTIVE-TAG-SECRET",
+                    model_version="mock-v1",
+                    sample_no=2,
+                    status="inactive",
+                ),
+            ]
+        )
+        db.session.commit()
+
+    student_client = app.test_client()
+    with student_client.session_transaction() as student_session:
+        student_session["student_openid"] = openid
+        student_session["student_id"] = student_id
+    return class_id, student_id, student_client
+
+
+def _lifecycle_template_ids(app, student_id: int) -> tuple[int, int]:
+    with app.app_context():
+        active_id = db.session.execute(
+            db.select(FaceTemplate.id).filter_by(
+                student_id=student_id,
+                status="active",
+            )
+        ).scalar_one()
+        inactive_id = db.session.execute(
+            db.select(FaceTemplate.id).filter_by(
+                student_id=student_id,
+                status="inactive",
+            )
+        ).scalar_one()
+    return active_id, inactive_id
+
+
+def _lifecycle_url(
+    class_id: int,
+    student_id: int,
+    action: str,
+) -> str:
+    suffix = {
+        "unbind": "unbind",
+        "re-enrollment": "re-enrollment",
+        "activate": "templates/activate",
+        "deactivate": "templates/deactivate",
+    }[action]
+    return f"/api/v1/classes/{class_id}/students/{student_id}/{suffix}"
+
+
+def _lifecycle_payload(
+    action: str,
+    template_id: int,
+    reason: str = "生命周期操作",
+) -> dict:
+    payload = {"reason": reason}
+    if action in {"activate", "deactivate"}:
+        payload["template_id"] = template_id
+    return payload
 
 
 def test_student_detail_exposes_state_without_biometric_content(
@@ -608,3 +714,501 @@ def test_roster_summaries_are_bulk_loaded(app, logged_in_client):
         "model_version": None,
     }
     assert len(selects) <= 6, len(selects)
+
+
+def test_unbind_removes_identity_and_prevents_student_access(
+    app, logged_in_client
+):
+    class_id, student_id, student_client = _bound_enrolled_student(app)
+    active_id, _ = _lifecycle_template_ids(app, student_id)
+    with app.app_context():
+        db.session.add_all(
+            [
+                EnrollmentToken(
+                    student_id=student_id,
+                    token_hash="a" * 64,
+                    expires_at=datetime(2099, 1, 1),
+                ),
+                EnrollmentToken(
+                    student_id=student_id,
+                    token_hash="b" * 64,
+                    expires_at=datetime(2099, 1, 1),
+                    used_at=_timestamp(11),
+                ),
+            ]
+        )
+        db.session.commit()
+
+    response = logged_in_client.post(
+        _lifecycle_url(class_id, student_id, "unbind"),
+        json={"reason": "学生转班"},
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 200
+    assert response.get_json()["data"] == {
+        "student_id": student_id,
+        "bound": False,
+    }
+    assert student_client.get("/api/v1/student/me").status_code == 401
+    with app.app_context():
+        assert db.session.execute(
+            db.select(WechatIdentity).filter_by(student_id=student_id)
+        ).scalar_one_or_none() is None
+        tokens = db.session.execute(
+            db.select(EnrollmentToken)
+            .filter_by(student_id=student_id)
+            .order_by(EnrollmentToken.id)
+        ).scalars().all()
+        assert len(tokens) == 1
+        assert tokens[0].used_at is not None
+        assert db.session.get(FaceTemplate, active_id).status == "inactive"
+
+
+def test_re_enrollment_deactivates_templates_and_returns_one_time_token(
+    app, logged_in_client
+):
+    class_id, student_id, _ = _bound_enrolled_student(app)
+
+    response = logged_in_client.post(
+        _lifecycle_url(class_id, student_id, "re-enrollment"),
+        json={"reason": "模型重新采集"},
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 200
+    raw_token = response.get_json()["data"]["enrollment_token"]
+    assert raw_token
+    with app.app_context():
+        statuses = db.session.execute(
+            db.select(FaceTemplate.status).filter_by(student_id=student_id)
+        ).scalars().all()
+        assert "active" not in statuses
+        tokens = db.session.execute(
+            db.select(EnrollmentToken).filter_by(student_id=student_id)
+        ).scalars().all()
+        assert len(tokens) == 1
+        assert tokens[0].token_hash != raw_token
+        assert tokens[0].used_at is None
+
+
+@pytest.mark.parametrize(
+    "consent_notice_version",
+    [None, "notice-outdated"],
+)
+def test_activation_requires_current_consent(
+    app, logged_in_client, consent_notice_version
+):
+    class_id, student_id, _ = _bound_enrolled_student(
+        app,
+        consent_notice_version=consent_notice_version,
+    )
+    _, inactive_id = _lifecycle_template_ids(app, student_id)
+
+    response = logged_in_client.post(
+        _lifecycle_url(class_id, student_id, "activate"),
+        json=_lifecycle_payload("activate", inactive_id),
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 409
+    assert response.get_json()["code"] == 30006
+    assert response.get_json()["message"] == "学生未同意人脸处理"
+    with app.app_context():
+        assert db.session.get(FaceTemplate, inactive_id).status == "inactive"
+        assert db.session.execute(db.select(AuditLog)).all() == []
+
+
+def test_activation_rejects_incompatible_model_version(
+    app, logged_in_client
+):
+    class_id, student_id, _ = _bound_enrolled_student(app)
+    _, inactive_id = _lifecycle_template_ids(app, student_id)
+    with app.app_context():
+        template = db.session.get(FaceTemplate, inactive_id)
+        template.model_version = "old-v1"
+        db.session.commit()
+
+    response = logged_in_client.post(
+        _lifecycle_url(class_id, student_id, "activate"),
+        json=_lifecycle_payload("activate", inactive_id),
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 409
+    assert response.get_json()["code"] == 30004
+    assert response.get_json()["message"] == "模板模型版本不兼容"
+    with app.app_context():
+        assert db.session.get(FaceTemplate, inactive_id).status == "inactive"
+        assert db.session.execute(db.select(AuditLog)).all() == []
+
+
+def test_activate_then_deactivate_template_audits_metadata_only(
+    app, logged_in_client
+):
+    class_id, student_id, _ = _bound_enrolled_student(app)
+    _, inactive_id = _lifecycle_template_ids(app, student_id)
+
+    activate_response = logged_in_client.post(
+        _lifecycle_url(class_id, student_id, "activate"),
+        json=_lifecycle_payload("activate", inactive_id, "恢复模板"),
+        headers=logged_in_client.csrf_headers,
+    )
+    deactivate_response = logged_in_client.post(
+        _lifecycle_url(class_id, student_id, "deactivate"),
+        json=_lifecycle_payload("deactivate", inactive_id, "暂停模板"),
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert activate_response.status_code == 200
+    assert activate_response.get_json()["data"] == {
+        "template_id": inactive_id,
+        "status": "active",
+    }
+    assert deactivate_response.status_code == 200
+    assert deactivate_response.get_json()["data"] == {
+        "template_id": inactive_id,
+        "status": "inactive",
+    }
+    with app.app_context():
+        audits = db.session.execute(
+            db.select(AuditLog).order_by(AuditLog.id)
+        ).scalars().all()
+        assert [item.event_type for item in audits] == [
+            "faces.template_activated",
+            "faces.template_deactivated",
+        ]
+        assert [item.resource_type for item in audits] == [
+            "face_template",
+            "face_template",
+        ]
+        assert [item.actor_type for item in audits] == ["teacher", "teacher"]
+        details = [json.loads(item.detail_json) for item in audits]
+        assert details[0]["student_id"] == student_id
+        assert details[0]["class_id"] == class_id
+        assert details[0]["reason"] == "恢复模板"
+        assert details[1]["reason"] == "暂停模板"
+        for detail in details:
+            assert set(detail) == {
+                "student_id",
+                "class_id",
+                "reason",
+                "model_version",
+            }
+
+
+def test_template_action_rejects_template_from_another_student(
+    app, logged_in_client
+):
+    class_id, student_id, _ = _bound_enrolled_student(app)
+    other_student_id = create_student(
+        app,
+        class_id=class_id,
+        student_no="LIFECYCLE-OTHER-001",
+        name="其他学生",
+    )
+    other_template_id = _add_template(
+        app,
+        other_student_id,
+        status="inactive",
+        sample_no=3,
+    )
+
+    response = logged_in_client.post(
+        _lifecycle_url(class_id, student_id, "activate"),
+        json=_lifecycle_payload("activate", other_template_id),
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 404
+    assert response.get_json()["code"] == 10004
+    with app.app_context():
+        assert db.session.get(FaceTemplate, other_template_id).status == "inactive"
+        assert db.session.execute(db.select(AuditLog)).all() == []
+
+
+@pytest.mark.parametrize(
+    "action",
+    ["unbind", "re-enrollment", "activate", "deactivate"],
+)
+def test_lifecycle_actions_require_csrf(app, logged_in_client, action):
+    response = logged_in_client.post(
+        _lifecycle_url(1, 1, action),
+        json=_lifecycle_payload(action, 1),
+    )
+
+    assert response.status_code == 403
+    assert response.get_json()["code"] == 10003
+    assert response.get_json()["message"] == "CSRF 校验失败"
+
+
+@pytest.mark.parametrize(
+    "action",
+    ["unbind", "re-enrollment", "activate", "deactivate"],
+)
+def test_lifecycle_actions_reject_student_owned_by_another_teacher(
+    app, logged_in_client, action
+):
+    with app.app_context():
+        other_teacher = Teacher(
+            username="lifecycle-other-teacher", password_hash="not-used"
+        )
+        db.session.add(other_teacher)
+        db.session.commit()
+        other_teacher_id = other_teacher.id
+    class_id, student_id, _ = _bound_enrolled_student(
+        app,
+        teacher_id=other_teacher_id,
+    )
+    active_id, inactive_id = _lifecycle_template_ids(app, student_id)
+    template_id = inactive_id if action == "activate" else active_id
+
+    response = logged_in_client.post(
+        _lifecycle_url(class_id, student_id, action),
+        json=_lifecycle_payload(action, template_id),
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 404
+    assert response.get_json()["code"] == 10004
+    with app.app_context():
+        assert db.session.get(FaceTemplate, active_id).status == "active"
+        assert db.session.execute(
+            db.select(WechatIdentity).filter_by(student_id=student_id)
+        ).scalar_one_or_none() is not None
+        assert db.session.execute(db.select(AuditLog)).all() == []
+
+
+@pytest.mark.parametrize(
+    "action",
+    ["unbind", "re-enrollment", "activate", "deactivate"],
+)
+@pytest.mark.parametrize("scope", ["class", "membership"])
+def test_lifecycle_actions_reject_inactive_class_scope(
+    app, logged_in_client, action, scope
+):
+    class_id, student_id, _ = _bound_enrolled_student(app)
+    active_id, inactive_id = _lifecycle_template_ids(app, student_id)
+    template_id = inactive_id if action == "activate" else active_id
+    with app.app_context():
+        if scope == "class":
+            db.session.get(ClassGroup, class_id).is_active = False
+        else:
+            link = db.session.execute(
+                db.select(ClassStudent).filter_by(
+                    class_id=class_id,
+                    student_id=student_id,
+                )
+            ).scalar_one()
+            link.is_active = False
+        db.session.commit()
+
+    response = logged_in_client.post(
+        _lifecycle_url(class_id, student_id, action),
+        json=_lifecycle_payload(action, template_id),
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 404
+    assert response.get_json()["code"] == 10004
+    with app.app_context():
+        assert db.session.get(FaceTemplate, active_id).status == "active"
+        assert db.session.execute(db.select(AuditLog)).all() == []
+
+
+@pytest.mark.parametrize(
+    "action",
+    ["unbind", "re-enrollment", "activate", "deactivate"],
+)
+@pytest.mark.parametrize(
+    ("reason", "invalid_payload"),
+    [
+        (None, True),
+        ("   ", False),
+        ("x" * 121, False),
+        (123, False),
+    ],
+)
+def test_lifecycle_actions_reject_invalid_reason(
+    app,
+    logged_in_client,
+    action,
+    reason,
+    invalid_payload,
+):
+    payload = _lifecycle_payload(action, 1)
+    if invalid_payload:
+        payload.pop("reason")
+    else:
+        payload["reason"] = reason
+
+    response = logged_in_client.post(
+        _lifecycle_url(1, 1, action),
+        json=payload,
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == 10001
+    assert response.get_json()["message"] == "原因不能为空且不超过 120 字"
+
+
+def test_lifecycle_reason_accepts_120_characters(app, logged_in_client):
+    class_id, student_id, _ = _bound_enrolled_student(app)
+    _, inactive_id = _lifecycle_template_ids(app, student_id)
+    reason = "长" * 120
+
+    response = logged_in_client.post(
+        _lifecycle_url(class_id, student_id, "activate"),
+        json=_lifecycle_payload("activate", inactive_id, reason),
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 200
+    with app.app_context():
+        audit = db.session.execute(db.select(AuditLog)).scalar_one()
+        assert json.loads(audit.detail_json)["reason"] == reason
+
+
+@pytest.mark.parametrize("action", ["unbind", "re-enrollment"])
+def test_lifecycle_audits_exclude_tokens_and_biometrics(
+    app, logged_in_client, action
+):
+    class_id, student_id, _ = _bound_enrolled_student(app)
+    with app.app_context():
+        db.session.add(
+            EnrollmentToken(
+                student_id=student_id,
+                token_hash="c" * 64,
+                expires_at=datetime(2099, 1, 1),
+            )
+        )
+        db.session.commit()
+
+    response = logged_in_client.post(
+        _lifecycle_url(class_id, student_id, action),
+        json={"reason": "安全审计"},
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 200
+    with app.app_context():
+        audit = db.session.execute(db.select(AuditLog)).scalar_one()
+        detail_json = audit.detail_json or ""
+        assert action == (
+            "unbind"
+            if audit.event_type == "student.binding_removed"
+            else "re-enrollment"
+        )
+        for forbidden in (
+            "encrypted_blob",
+            "embedding",
+            "nonce",
+            "tag",
+            "c" * 64,
+            "LIFECYCLE-CIPHERTEXT-SECRET",
+        ):
+            assert forbidden not in detail_json
+        if action == "re-enrollment":
+            raw_token = response.get_json()["data"]["enrollment_token"]
+            assert raw_token not in detail_json
+
+
+def test_unbind_audit_failure_rolls_back_every_mutation(
+    app, monkeypatch
+):
+    from app.services import student_admin
+
+    class_id, student_id, _ = _bound_enrolled_student(app)
+    active_id, _ = _lifecycle_template_ids(app, student_id)
+    with app.app_context():
+        db.session.add(
+            EnrollmentToken(
+                student_id=student_id,
+                token_hash="d" * 64,
+                expires_at=datetime(2099, 1, 1),
+            )
+        )
+        db.session.commit()
+        teacher_id = db.session.execute(db.select(Teacher.id)).scalar_one()
+
+        def fail_audit(*args, **kwargs):
+            raise RuntimeError("audit unavailable")
+
+        monkeypatch.setattr(student_admin, "write_audit", fail_audit)
+        with pytest.raises(RuntimeError, match="audit unavailable"):
+            student_admin.unbind_student(
+                teacher_id,
+                class_id,
+                student_id,
+                "回滚测试",
+            )
+
+        assert db.session.execute(
+            db.select(WechatIdentity).filter_by(student_id=student_id)
+        ).scalar_one_or_none() is not None
+        assert db.session.execute(
+            db.select(EnrollmentToken).filter_by(student_id=student_id)
+        ).scalar_one_or_none() is not None
+        assert db.session.get(FaceTemplate, active_id).status == "active"
+        assert db.session.execute(db.select(AuditLog)).all() == []
+
+
+def test_activation_audit_failure_rolls_back_status_change(
+    app, monkeypatch
+):
+    from app.services import student_admin
+
+    class_id, student_id, _ = _bound_enrolled_student(app)
+    _, inactive_id = _lifecycle_template_ids(app, student_id)
+    with app.app_context():
+        teacher_id = db.session.execute(db.select(Teacher.id)).scalar_one()
+
+        def fail_audit(*args, **kwargs):
+            raise RuntimeError("audit unavailable")
+
+        monkeypatch.setattr(student_admin, "write_audit", fail_audit)
+        with pytest.raises(RuntimeError, match="audit unavailable"):
+            student_admin.activate_template(
+                teacher_id,
+                class_id,
+                student_id,
+                inactive_id,
+                "回滚测试",
+            )
+
+        assert db.session.get(FaceTemplate, inactive_id).status == "inactive"
+        assert db.session.execute(db.select(AuditLog)).all() == []
+
+
+def test_re_enrollment_token_failure_rolls_back_template_changes(
+    app, monkeypatch
+):
+    from app.services import student_admin
+
+    class_id, student_id, _ = _bound_enrolled_student(app)
+    active_id, _ = _lifecycle_template_ids(app, student_id)
+    with app.app_context():
+        teacher_id = db.session.execute(db.select(Teacher.id)).scalar_one()
+
+        def fail_token(*args, **kwargs):
+            raise RuntimeError("token unavailable")
+
+        monkeypatch.setattr(
+            student_admin,
+            "issue_enrollment_token",
+            fail_token,
+        )
+        with pytest.raises(RuntimeError, match="token unavailable"):
+            student_admin.request_re_enrollment(
+                teacher_id,
+                class_id,
+                student_id,
+                "回滚测试",
+            )
+
+        assert db.session.get(FaceTemplate, active_id).status == "active"
+        assert db.session.execute(
+            db.select(EnrollmentToken).filter_by(student_id=student_id)
+        ).all() == []
+        assert db.session.execute(db.select(AuditLog)).all() == []
