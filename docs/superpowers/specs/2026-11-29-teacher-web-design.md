@@ -98,6 +98,10 @@ All mutation routes require teacher Session authentication and CSRF.
   - Input: `name`.
   - Edits only the teacher-visible name. Student numbers remain stable external
     identity keys.
+- `GET /api/v1/classes/<class_id>/roster` is extended with `bound`,
+  `consent_granted`, `template_status`, `active_template_count` and
+  `model_version` so a 60-student roster does not require one detail request per
+  row.
 - `GET /api/v1/classes/<class_id>/students/<student_id>`
   - Returns binding, consent, template metadata, current model version and a
     redacted audit timeline.
