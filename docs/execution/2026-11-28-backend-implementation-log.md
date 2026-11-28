@@ -404,3 +404,41 @@ Status: accepted for maintainer review.
 - The implementation remains based on the mock face engine for automated tests.
   No FAR, TAR, EER, real-model accuracy, or latency acceptance claim is made.
 
+### 2026-11-28: Remote CI export regression fix
+
+Status: complete.
+
+- GitHub Actions run `46148708346` exposed an intermittent test assumption:
+  `secrets.token_urlsafe(24)` generated a task `public_id` beginning with `-`,
+  and the XLSX exporter correctly prefixed it to prevent spreadsheet formula
+  interpretation.
+- A deterministic regression now forces a generated public ID beginning with
+  `-`, verifies the exact identifier is exported as a non-formula string, and
+  confirms formula-looking user text is still protected.
+- The repair is limited to the generated `attendance_task.public_id` path;
+  user-controlled roster and adjustment values retain `_safe_text` protection.
+- Focused regression command and result (repeated 10 times):
+
+  ```text
+  .venv/bin/python -m pytest -q \
+    tests/test_export.py::test_xlsx_export_contains_full_roster_and_protects_formula_cells \
+    tests/test_export.py::test_export_preserves_generated_public_id_starting_with_dash
+  ```
+
+  ```text
+  2 passed (10 consecutive runs)
+  ```
+
+- Main-agent full verification after the repair:
+
+  ```text
+  .venv/bin/python -m pytest -q
+  126 passed in 40.03s
+  ```
+
+- `compileall`, `pip check`, and `git diff --check` passed.
+- Fix commit: `bad51ea`.
+- Model policy: implementation was performed by a DeepSeek-Flash subagent with
+  reasoning effort `high`; no DeepSeek-v4-pro agent and no Codex CLI invocation
+  were used.
+

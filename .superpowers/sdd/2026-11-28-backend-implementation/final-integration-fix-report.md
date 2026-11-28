@@ -248,3 +248,41 @@ with Docker registry access.
   here; `docs/DEPLOYMENT.md` records the release-pinning concern.
 - Tests use deterministic mock embeddings/engines. No real face-model accuracy
   or performance claim is made.
+
+## Remote CI regression: export-safe task IDs
+
+After the first remote CI success, the PR synchronize run
+`46148708346` exposed a deterministic test gap through a random value:
+
+```text
+tests/test_export.py::test_xlsx_export_contains_full_roster_and_protects_formula_cells
+assert "'-J2yKerATt5..." == "-J2yKerATt5..."
+1 failed, 124 passed
+```
+
+`secrets.token_urlsafe(24)` can generate a `public_id` beginning with `-`.
+The exporter correctly protected that text for spreadsheet safety, while the
+test assumed the raw ID would always be written unchanged.
+
+The repair keeps formula-injection protection for user-controlled text and
+preserves the generated task identifier through a dedicated trusted-token
+path. It is only used for the generated `attendance_task.public_id`; all roster,
+course, reason, request, and other user-influenced values still pass through
+`_safe_text`.
+
+Deterministic regression coverage forces a public ID beginning with `-`,
+asserts the exact ID is exported, asserts the cell is not an Excel formula, and
+continues to assert formula-looking user text is prefixed.
+
+Verification:
+
+```text
+.venv/bin/python -m pytest -q tests/test_export.py::test_xlsx_export_contains_full_roster_and_protects_formula_cells tests/test_export.py::test_export_preserves_generated_public_id_starting_with_dash
+2 passed (repeated 10 times)
+
+.venv/bin/python -m pytest -q
+126 passed in 40.03s
+```
+
+The fix commit is `bad51ea`. Compilation, dependency, and whitespace checks
+also passed after the repair.
