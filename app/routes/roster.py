@@ -3,6 +3,7 @@ from io import BytesIO
 from flask import Blueprint, g, request
 from openpyxl import load_workbook
 
+from ..audit import write_audit
 from ..extensions import db
 from ..models import ClassGroup, ClassStudent, Student
 from ..responses import json_response
@@ -42,6 +43,87 @@ def list_roster(class_id: int):
         .order_by(ClassStudent.created_at)
     ).scalars()
     return json_response(data=[_roster_data(row) for row in rows])
+
+
+@bp.post("/<int:class_id>/roster/students")
+@login_required
+@csrf_required
+def add_roster_student(class_id: int):
+    class_group = _owned_class(class_id)
+    if class_group is None:
+        return json_response(10004, "班级不存在", http_status=404)
+    payload = request.get_json(silent=True) or {}
+    student_no = str(payload.get("student_no", "")).strip()
+    name = str(payload.get("name", "")).strip()
+    if not student_no or not name:
+        return json_response(10001, "学号和姓名不能为空", http_status=400)
+    student = db.session.execute(
+        db.select(Student).filter_by(student_no=student_no)
+    ).scalar_one_or_none()
+    if student is None:
+        student = Student(student_no=student_no, name=name)
+        db.session.add(student)
+        db.session.flush()
+    elif student.status != "active" or student.name != name:
+        return json_response(10001, "学号与已有学生冲突", http_status=409)
+    link = db.session.execute(
+        db.select(ClassStudent).filter_by(
+            class_id=class_id, student_id=student.id
+        )
+    ).scalar_one_or_none()
+    if link is not None and link.is_active:
+        return json_response(10001, "学生已在班级名单中", http_status=409)
+    if link is None:
+        link = ClassStudent(class_id=class_id, student_id=student.id)
+        db.session.add(link)
+    else:
+        link.is_active = True
+        link.inactive_at = None
+    write_audit(
+        "roster.student_added",
+        str(g.teacher.id),
+        "student",
+        str(student.id),
+        "success",
+        getattr(g, "request_id", None),
+        {"class_id": class_id},
+        actor_type="teacher",
+    )
+    db.session.commit()
+    return json_response(data=_roster_data(link))
+
+
+@bp.patch("/<int:class_id>/roster/students/<int:student_id>")
+@login_required
+@csrf_required
+def update_roster_student(class_id: int, student_id: int):
+    class_group = _owned_class(class_id)
+    if class_group is None:
+        return json_response(10004, "班级不存在", http_status=404)
+    payload = request.get_json(silent=True) or {}
+    name = str(payload.get("name", "")).strip()
+    if not name:
+        return json_response(10001, "姓名不能为空", http_status=400)
+    link = db.session.execute(
+        db.select(ClassStudent).filter_by(
+            class_id=class_id, student_id=student_id, is_active=True
+        )
+    ).scalar_one_or_none()
+    if link is None:
+        return json_response(10004, "学生不在班级名单中", http_status=404)
+    link.student.name = name
+    write_audit(
+        "roster.student_updated",
+        str(g.teacher.id),
+        "student",
+        str(link.student.id),
+        "success",
+        getattr(g, "request_id", None),
+        {"class_id": class_id},
+        actor_type="teacher",
+    )
+    db.session.commit()
+    return json_response(data=_roster_data(link))
 
 
 @bp.post("/<int:class_id>/roster/import")
