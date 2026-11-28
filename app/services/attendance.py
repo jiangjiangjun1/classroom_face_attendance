@@ -74,6 +74,8 @@ def task_state(task: AttendanceTask, now: datetime) -> str:
     """Derive the externally visible task state from server time."""
     if task.cancelled_at is not None:
         return "cancelled"
+    if task.closed_at is not None:
+        return "closed"
     current = _utc_naive(now)
     if current < _utc_naive(task.start_at):
         return "scheduled"
