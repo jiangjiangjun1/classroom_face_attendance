@@ -144,9 +144,10 @@ Result:
   configured. GitHub CLI (`gh`) is not installed.
 - Python `3.12.10` and pytest `9.2.0` are available in `.venv`. The tool-check
   run completed with `46 passed in 9.78s`.
-- CodeGraph CLI `0.9.4` and its MCP tools are installed, but this repository has
-  not been initialized. `codegraph status` reports `Not initialized`, so
-  structural CodeGraph queries are unavailable until `codegraph init` is run.
+- CodeGraph CLI `0.9.4` and its MCP tools are installed. The repository was
+  initialized with `codegraph init -i`; the resulting index contains 29 Python
+  files, 344 nodes, and 752 edges. `codegraph_status` now reports a healthy WAL
+  index with full FTS5 support.
 
 ## Final Acceptance Checklist
 
