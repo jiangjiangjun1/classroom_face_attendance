@@ -41,13 +41,13 @@
 - `ensure_teacher(app)`, `login_required(view)`
 - `json_response(code=0, message="ok", data=None, request_id=None, http_status=200)`
 
-- [ ] Create a venv with Python 3.12 and install Flask, SQLAlchemy, cryptography, openpyxl and pytest.
-- [ ] Write failing tests for app startup, password hashing, teacher auth, role enforcement, class/student models and unique student numbers.
-- [ ] Implement models: `Teacher`, `ClassGroup`, `Student`, `ClassStudent`, `WechatIdentity`, `EnrollmentToken`, `ConsentRecord`, `FaceTemplate`, `AttendanceTask`, `AttendanceAttempt`, `AttendanceRecord`, `ManualAdjustment`, `AuditLog`.
-- [ ] Implement teacher login/logout/session endpoints under `/api/v1/auth`.
-- [ ] Implement class/roster create/list/import with stable `class_id`, roster uniqueness and validation.
-- [ ] Run `pytest -q tests/test_app.py tests/test_auth.py tests/test_models.py`.
-- [ ] Commit Task 1.
+- [x] Create a venv with Python 3.12 and install Flask, SQLAlchemy, cryptography, openpyxl and pytest.
+- [x] Write failing tests for app startup, password hashing, teacher auth, role enforcement, class/student models and unique student numbers.
+- [x] Implement models: `Teacher`, `ClassGroup`, `Student`, `ClassStudent`, `WechatIdentity`, `EnrollmentToken`, `ConsentRecord`, `FaceTemplate`, `AttendanceTask`, `AttendanceAttempt`, `AttendanceRecord`, `ManualAdjustment`, `AuditLog`.
+- [x] Implement teacher login/logout/session endpoints under `/api/v1/auth`.
+- [x] Implement class/roster create/list/import with stable `class_id`, roster uniqueness and validation.
+- [x] Run `pytest -q tests/test_app.py tests/test_auth.py tests/test_models.py`.
+- [x] Commit Task 1.
 
 ### Task 2: Student Identity, Consent and Face Enrollment
 
@@ -104,6 +104,8 @@
 - Create: `app/routes/privacy.py`, `app/audit.py`
 - Create: `tests/test_privacy.py`, `tests/test_audit.py`, `tests/test_integration.py`
 - Create: `README.md`, `docs/API.md`, `docs/DEPLOYMENT.md`, `Dockerfile`, `compose.yaml`, `wsgi.py`
+- Create: `.github/workflows/backend-ci.yml`
+- Modify: `pyproject.toml` to configure explicit package discovery so untracked workspace assets cannot break installation.
 - Modify: all modules required by failures
 
 **Interfaces:**
@@ -115,6 +117,7 @@
 - [ ] Implement privacy request and deletion services.
 - [ ] Implement request-ID middleware, safe logging and audit routes.
 - [ ] Add production WSGI entrypoint, environment configuration, Docker deployment and API documentation.
+- [ ] Configure Python 3.12 GitHub Actions CI to install the package and test dependencies, run `python -m compileall -q app`, and run the full pytest suite on pushes and pull requests.
 - [ ] Run `pytest -q`.
 - [ ] Run a smoke test with the mock face engine and seeded demo data.
 - [ ] Commit Task 4.
