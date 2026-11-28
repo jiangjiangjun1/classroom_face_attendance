@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from app.extensions import db
 from app.models import AuditLog, ClassStudent, Student, Teacher
@@ -38,7 +39,7 @@ def test_teacher_adds_one_student_to_owned_class(app, logged_in_client):
         assert json.loads(audit.detail_json) == {"class_id": class_id}
 
 
-def test_teacher_edits_name_without_changing_student_number(
+def test_teacher_edits_name_and_ignores_attempted_student_number_change(
     app, logged_in_client
 ):
     class_id = create_class(app, class_code="ROSTER-EDIT")
@@ -47,7 +48,7 @@ def test_teacher_edits_name_without_changing_student_number(
     )
     response = logged_in_client.patch(
         f"/api/v1/classes/{class_id}/roster/students/{student_id}",
-        json={"name": "新姓名"},
+        json={"student_no": "WEB-CHANGED", "name": "新姓名"},
         headers=logged_in_client.csrf_headers,
     )
     assert response.status_code == 200
@@ -56,7 +57,14 @@ def test_teacher_edits_name_without_changing_student_number(
 
     with app.app_context():
         student = db.session.get(Student, student_id)
+        assert student.student_no == "WEB-EDIT-1"
         assert student.name == "新姓名"
+        assert (
+            db.session.execute(
+                db.select(Student).filter_by(student_no="WEB-CHANGED")
+            ).scalar_one_or_none()
+            is None
+        )
         audit = db.session.execute(
             db.select(AuditLog).filter_by(event_type="roster.student_updated")
         ).scalar_one()
@@ -97,6 +105,7 @@ def test_roster_admin_rejects_class_owned_by_another_teacher(
 
     assert response.status_code == 404
     assert response.get_json()["code"] == 10004
+    assert response.get_json()["message"] == "班级不存在"
     with app.app_context():
         student = db.session.get(Student, student_id)
         assert student.name == "其他学生"
@@ -248,6 +257,15 @@ def test_edit_requires_active_membership_in_owned_class(
         student_no="ROSTER-EDIT-OTHER-1",
         name="其他班学生",
     )
+    with app.app_context():
+        db.session.add(
+            ClassStudent(
+                class_id=target_class_id,
+                student_id=student_id,
+                is_active=False,
+            )
+        )
+        db.session.commit()
 
     response = logged_in_client.patch(
         f"/api/v1/classes/{target_class_id}/roster/students/{student_id}",
@@ -257,6 +275,7 @@ def test_edit_requires_active_membership_in_owned_class(
 
     assert response.status_code == 404
     assert response.get_json()["code"] == 10004
+    assert response.get_json()["message"] == "学生不在班级名单中"
     with app.app_context():
         assert db.session.get(Student, student_id).name == "其他班学生"
         assert db.session.execute(db.select(AuditLog)).all() == []
@@ -306,4 +325,174 @@ def test_edit_requires_non_empty_name(app, logged_in_client):
     assert response.get_json()["code"] == 10001
     with app.app_context():
         assert db.session.get(Student, student_id).name == "原姓名"
+        assert db.session.execute(db.select(AuditLog)).all() == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"student_no": None, "name": None},
+        {"student_no": 1001, "name": "数字学号"},
+        {"student_no": "ROSTER-TYPE", "name": ["列表姓名"]},
+    ],
+)
+def test_add_rejects_non_string_fields(app, logged_in_client, payload):
+    class_id = create_class(app, class_code="ROSTER-VALIDATE-TYPE")
+
+    response = logged_in_client.post(
+        f"/api/v1/classes/{class_id}/roster/students",
+        json=payload,
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == 10001
+    assert response.get_json()["message"] == "学号和姓名不能为空"
+    with app.app_context():
+        assert db.session.execute(db.select(Student)).all() == []
+        assert db.session.execute(db.select(AuditLog)).all() == []
+
+
+@pytest.mark.parametrize("raw_payload", ["null", "[]", '"text"', "42"])
+def test_add_rejects_non_object_json(app, logged_in_client, raw_payload):
+    class_id = create_class(app, class_code="ROSTER-VALIDATE-SHAPE")
+
+    response = logged_in_client.post(
+        f"/api/v1/classes/{class_id}/roster/students",
+        data=raw_payload,
+        content_type="application/json",
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == 10001
+    with app.app_context():
+        assert db.session.execute(db.select(Student)).all() == []
+        assert db.session.execute(db.select(AuditLog)).all() == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"name": None},
+        {"name": 123},
+        {"name": ["列表姓名"]},
+    ],
+)
+def test_edit_rejects_non_string_name(app, logged_in_client, payload):
+    class_id = create_class(app, class_code="ROSTER-VALIDATE-EDIT-TYPE")
+    student_id = create_student(
+        app,
+        class_id=class_id,
+        student_no="ROSTER-VALIDATE-EDIT-TYPE-1",
+        name="原姓名",
+    )
+
+    response = logged_in_client.patch(
+        f"/api/v1/classes/{class_id}/roster/students/{student_id}",
+        json=payload,
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == 10001
+    assert response.get_json()["message"] == "姓名不能为空"
+    with app.app_context():
+        assert db.session.get(Student, student_id).name == "原姓名"
+        assert db.session.execute(db.select(AuditLog)).all() == []
+
+
+@pytest.mark.parametrize("raw_payload", ["null", "[]", '"text"', "42"])
+def test_edit_rejects_non_object_json(app, logged_in_client, raw_payload):
+    class_id = create_class(app, class_code="ROSTER-EDIT-SHAPE")
+    student_id = create_student(
+        app,
+        class_id=class_id,
+        student_no="ROSTER-EDIT-SHAPE-1",
+        name="原姓名",
+    )
+
+    response = logged_in_client.patch(
+        f"/api/v1/classes/{class_id}/roster/students/{student_id}",
+        data=raw_payload,
+        content_type="application/json",
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == 10001
+    with app.app_context():
+        assert db.session.get(Student, student_id).name == "原姓名"
+        assert db.session.execute(db.select(AuditLog)).all() == []
+
+
+def _raise_unique_conflict(*args, **kwargs):
+    raise IntegrityError(
+        "insert",
+        {},
+        Exception("UNIQUE constraint failed"),
+    )
+
+
+def test_add_maps_student_number_integrity_error_to_conflict(
+    app, logged_in_client, monkeypatch
+):
+    class_id = create_class(app, class_code="ROSTER-RACE-STUDENT")
+    original_rollback = db.session.rollback
+    rollback_calls = []
+
+    def record_rollback():
+        rollback_calls.append(True)
+        return original_rollback()
+
+    monkeypatch.setattr(db.session, "flush", _raise_unique_conflict)
+    monkeypatch.setattr(db.session, "rollback", record_rollback)
+
+    response = logged_in_client.post(
+        f"/api/v1/classes/{class_id}/roster/students",
+        json={"student_no": "ROSTER-RACE-STUDENT-1", "name": "并发学生"},
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 409
+    assert response.get_json()["code"] == 10001
+    assert response.get_json()["message"] == "学号与已有学生冲突"
+    assert rollback_calls == [True]
+    with app.app_context():
+        assert db.session.execute(db.select(Student)).all() == []
+        assert db.session.execute(db.select(AuditLog)).all() == []
+
+
+def test_add_maps_class_membership_integrity_error_to_conflict(
+    app, logged_in_client, monkeypatch
+):
+    target_class_id = create_class(app, class_code="ROSTER-RACE-MEMBERSHIP")
+    other_class_id = create_class(app, class_code="ROSTER-RACE-OTHER")
+    create_student(
+        app,
+        class_id=other_class_id,
+        student_no="ROSTER-RACE-MEMBERSHIP-1",
+        name="并发加入",
+    )
+    original_rollback = db.session.rollback
+    rollback_calls = []
+
+    def record_rollback():
+        rollback_calls.append(True)
+        return original_rollback()
+
+    monkeypatch.setattr(db.session, "flush", _raise_unique_conflict)
+    monkeypatch.setattr(db.session, "rollback", record_rollback)
+
+    response = logged_in_client.post(
+        f"/api/v1/classes/{target_class_id}/roster/students",
+        json={"student_no": "ROSTER-RACE-MEMBERSHIP-1", "name": "并发加入"},
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 409
+    assert response.get_json()["code"] == 10001
+    assert response.get_json()["message"] == "学生已在班级名单中"
+    assert rollback_calls == [True]
+    with app.app_context():
         assert db.session.execute(db.select(AuditLog)).all() == []
