@@ -48,6 +48,7 @@ records, attendance services and exported business codes.
 | Route | UI source | Requirement |
 |---|---|---|
 | `/admin/login` | T01 | `AUTH-01`; login, lockout feedback, mandatory password change |
+| `/admin/change-password` | T01 security state | Forced password rotation before operational pages |
 | `/admin` | T02 | Task overview and teacher-owned task list |
 | `/admin/classes` | T03 | Class list, roster, binding/template state, token issuance, add/edit student |
 | `/admin/classes/import` | T09 | XLSX upload, target class, validation feedback |
@@ -129,6 +130,17 @@ derivation order is cancelled, explicitly closed, scheduled, open, time-closed.
 
 Every lifecycle mutation writes a redacted audit event in the same transaction.
 
+### Audit filters
+
+`GET /api/v1/audit` and `/api/v1/audit/events` gain optional:
+
+- `q`: search in event type, actor ID, resource type, resource ID and safe detail;
+- `start_at` and `end_at`: offset-aware UTC boundaries;
+- `actor_id`: exact teacher/student/system actor identifier.
+
+The existing `event_type`, ownership scope and `limit` remain enforced. Invalid
+dates return `10001`.
+
 ## Page Architecture
 
 Use a dedicated `web` Blueprint for `/admin` routes and Jinja templates. Jinja
@@ -172,6 +184,11 @@ overflow at 1280px. The fixed sidebar is 238px and the top bar is 72px.
    uniqueness and audit.
 7. All UTC API times render in `Asia/Shanghai`; date filters send explicit
    offset-aware values.
+
+The `/admin` overview is a read-only server adapter over the existing task and
+attendance services. It computes current-week task/student metrics and the most
+recent six task attendance rates before rendering; it does not introduce a new
+public JSON contract or duplicate attendance status rules.
 
 ## UI Behavior
 
