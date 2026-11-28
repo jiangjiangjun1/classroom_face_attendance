@@ -31,7 +31,7 @@
 - Create: `pyproject.toml`, `.gitignore`, `.env.example`
 - Create: `app/__init__.py`, `app/config.py`, `app/extensions.py`, `app/models.py`
 - Create: `app/security.py`, `app/responses.py`
-- Create: `app/routes/__init__.py`, `app/routes/auth.py`
+- Create: `app/routes/__init__.py`, `app/routes/auth.py`, `app/routes/classes.py`, `app/routes/roster.py`
 - Create: `tests/conftest.py`, `tests/test_app.py`, `tests/test_auth.py`, `tests/test_models.py`
 
 **Interfaces:**
