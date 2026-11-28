@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from io import BytesIO
 
 from openpyxl import Workbook
@@ -46,6 +47,8 @@ HEADERS = [
     "调整时间",
 ]
 
+_GENERATED_TOKEN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
 
 def _safe_text(value) -> str | None:
     if value is None:
@@ -54,6 +57,15 @@ def _safe_text(value) -> str | None:
     if text.lstrip().startswith(("=", "+", "-", "@")):
         return f"'{text}"
     return text
+
+
+def _safe_generated_token(value) -> str | None:
+    if value is None:
+        return None
+    text = ILLEGAL_CHARACTERS_RE.sub("", str(value))
+    if _GENERATED_TOKEN.fullmatch(text):
+        return text
+    return _safe_text(text)
 
 
 def _display_time(value: str | None) -> str | None:
@@ -86,7 +98,7 @@ def export_attendance(task_id: int) -> bytes:
                 _safe_text(row["status"]),
                 _safe_text(row["source"]),
                 _safe_text(task.course_name),
-                _safe_text(task.public_id),
+                _safe_generated_token(task.public_id),
                 _display_time(row["checked_at"]),
                 row["similarity"],
                 _safe_text(row["model_version"]),

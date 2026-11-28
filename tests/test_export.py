@@ -132,6 +132,26 @@ def test_xlsx_export_contains_full_roster_and_protects_formula_cells(app):
     assert all(cell.data_type != "f" for row in sheet.iter_rows() for cell in row)
 
 
+def test_export_preserves_generated_public_id_starting_with_dash(
+    app, monkeypatch
+):
+    monkeypatch.setattr(
+        "tests.attendance_helpers.secrets.token_urlsafe",
+        lambda _: "-trusted-task-public-id",
+    )
+    task_id, public_id = _fixture_for_export(app, prefix="EXPORT-DASH-ID")
+    assert public_id == "-trusted-task-public-id"
+
+    with app.app_context():
+        payload = export_attendance(task_id)
+
+    sheet = load_workbook(BytesIO(payload), data_only=False).active
+    public_id_cell = sheet.cell(row=2, column=7)
+    assert public_id_cell.value == public_id
+    assert public_id_cell.data_type != "f"
+    assert sheet.cell(row=2, column=2).value == "'+SUM(1,1)"
+
+
 def test_export_route_downloads_teacher_owned_workbook(app, logged_in_client):
     task_id, _ = _fixture_for_export(app, prefix="EXPORT-ROUTE")
 
