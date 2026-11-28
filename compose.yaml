@@ -1,0 +1,24 @@
+services:
+  backend:
+    build:
+      context: .
+      args:
+        INSTALL_MODEL_DEPS: ${INSTALL_MODEL_DEPS:-true}
+    image: classroom-face-attendance:${APP_IMAGE_TAG:-local}
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    volumes:
+      - attendance-data:/app/instance
+      - ./models/weights:/app/models/weights:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  attendance-data:

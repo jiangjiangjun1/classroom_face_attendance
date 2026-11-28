@@ -19,6 +19,9 @@ def app():
             "TEACHER_PASSWORD": "test-password-123",
             "TEACHER_MUST_CHANGE_PASSWORD": False,
             "SESSION_COOKIE_SECURE": False,
+            "FACE_ENGINE": "mock",
+            "FACE_ALLOW_MOCK": True,
+            "FACE_MODEL_VERSION": "mock-v1",
         }
     )
     with app.app_context():

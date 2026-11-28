@@ -70,6 +70,7 @@ class ClassStudent(db.Model):
         db.Integer, db.ForeignKey("student.id"), nullable=False, index=True
     )
     is_active = db.Column(db.Boolean, nullable=False, default=True)
+    inactive_at = db.Column(db.DateTime(timezone=True))
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
 
     class_group = db.relationship("ClassGroup")
@@ -186,6 +187,47 @@ class AttendanceAttempt(db.Model):
     student = db.relationship("Student")
 
 
+class AttendanceIdempotency(db.Model):
+    __tablename__ = "attendance_idempotency"
+    __table_args__ = (
+        UniqueConstraint("task_id", "student_id", "idempotency_key"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    task_id = db.Column(
+        db.Integer,
+        db.ForeignKey("attendance_task.id"),
+        nullable=False,
+        index=True,
+    )
+    student_id = db.Column(
+        db.Integer,
+        db.ForeignKey("student.id"),
+        nullable=False,
+        index=True,
+    )
+    idempotency_key = db.Column(db.String(64), nullable=False)
+    state = db.Column(db.String(16), nullable=False, default="pending")
+    attempt_id = db.Column(db.Integer, db.ForeignKey("attendance_attempt.id"))
+    response_code = db.Column(db.Integer)
+    response_message = db.Column(db.Text)
+    response_status = db.Column(db.String(40))
+    response_http_status = db.Column(db.Integer)
+    response_duplicate = db.Column(db.Boolean)
+    checked_at = db.Column(db.DateTime(timezone=True))
+    similarity = db.Column(db.Float)
+    model_version = db.Column(db.String(80))
+    source = db.Column(db.String(32))
+    lease_token = db.Column(db.String(64))
+    lease_expires_at = db.Column(db.DateTime(timezone=True))
+    created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
+    completed_at = db.Column(db.DateTime(timezone=True))
+
+    task = db.relationship("AttendanceTask")
+    student = db.relationship("Student")
+    attempt = db.relationship("AttendanceAttempt")
+
+
 class AttendanceRecord(db.Model):
     __tablename__ = "attendance_record"
     __table_args__ = (UniqueConstraint("task_id", "student_id"),)
@@ -243,3 +285,27 @@ class AuditLog(db.Model):
     request_id = db.Column(db.String(64))
     detail_json = db.Column(db.Text)
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class PrivacyRequest(db.Model):
+    __tablename__ = "privacy_request"
+
+    id = db.Column(db.Integer, primary_key=True)
+    student_id = db.Column(
+        db.Integer, db.ForeignKey("student.id"), nullable=False, index=True
+    )
+    request_type = db.Column(db.String(32), nullable=False, default="deletion")
+    status = db.Column(db.String(24), nullable=False, default="pending", index=True)
+    reason = db.Column(db.String(500))
+    templates_deleted = db.Column(db.Integer, nullable=False, default=0)
+    consent_revoked = db.Column(db.Integer, nullable=False, default=0)
+    identities_deleted = db.Column(db.Integer, nullable=False, default=0)
+    enrollment_tokens_deleted = db.Column(
+        db.Integer, nullable=False, default=0
+    )
+    requested_at = db.Column(
+        db.DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
+    completed_at = db.Column(db.DateTime(timezone=True))
+
+    student = db.relationship("Student")

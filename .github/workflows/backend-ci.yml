@@ -1,0 +1,115 @@
+name: backend-ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[test]"
+
+      - name: Compile application
+        run: python -m compileall -q app
+
+      - name: Run full test suite
+        run: python -m pytest -q
+
+  deployment-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build production image without model dependencies
+        run: |
+          docker build \
+            --build-arg INSTALL_MODEL_DEPS=false \
+            -t classroom-face-attendance:ci .
+
+      - name: Bootstrap fresh schema and teacher
+        run: |
+          docker run --rm \
+            -v attendance-ci-data:/app/instance \
+            -e APP_ENV=production \
+            -e SECRET_KEY=ci-smoke-session-secret \
+            -e DATABASE_URL=sqlite:////app/instance/attendance.db \
+            -e AUTO_CREATE_DB=false \
+            -e TEACHER_USERNAME=ci-teacher \
+            -e TEACHER_PASSWORD=ci-password-123 \
+            -e TEACHER_MUST_CHANGE_PASSWORD=false \
+            -e SESSION_COOKIE_SECURE=false \
+            -e WECHAT_MODE=mock \
+            -e WECHAT_ALLOW_MOCK=true \
+            -e FACE_ENGINE=mock \
+            -e FACE_ALLOW_MOCK=true \
+            -e FACE_MODEL_VERSION=mock-v1 \
+            -e HEALTH_ALLOW_DEGRADED=false \
+            classroom-face-attendance:ci \
+            python -m scripts.bootstrap
+
+      - name: Start Gunicorn container
+        run: |
+          docker run -d --name attendance-smoke \
+            --read-only \
+            --tmpfs /tmp \
+            -v attendance-ci-data:/app/instance \
+            -p 18000:8000 \
+            -e APP_ENV=production \
+            -e SECRET_KEY=ci-smoke-session-secret \
+            -e DATABASE_URL=sqlite:////app/instance/attendance.db \
+            -e AUTO_CREATE_DB=false \
+            -e TEACHER_USERNAME=ci-teacher \
+            -e TEACHER_PASSWORD=ci-password-123 \
+            -e TEACHER_MUST_CHANGE_PASSWORD=false \
+            -e SESSION_COOKIE_SECURE=false \
+            -e WECHAT_MODE=mock \
+            -e WECHAT_ALLOW_MOCK=true \
+            -e FACE_ENGINE=mock \
+            -e FACE_ALLOW_MOCK=true \
+            -e FACE_MODEL_VERSION=mock-v1 \
+            -e HEALTH_ALLOW_DEGRADED=false \
+            classroom-face-attendance:ci
+
+      - name: Assert health and login
+        run: |
+          python scripts/deployment_smoke.py \
+            --url http://127.0.0.1:18000 \
+            --username ci-teacher \
+            --password ci-password-123
+
+      - name: Assert container health command
+        run: docker exec attendance-smoke python /app/scripts/healthcheck.py
+
+      - name: Assert Gunicorn access logs exclude query strings
+        run: |
+          curl -fsS -o /dev/null \
+            'http://127.0.0.1:18000/api/v1/health?token=ci-query-secret'
+          ! docker logs attendance-smoke 2>&1 | grep -F 'ci-query-secret'
+
+      - name: Show container logs on failure
+        if: failure()
+        run: docker logs attendance-smoke

@@ -9,6 +9,8 @@ load_dotenv()
 
 
 class Config:
+    APP_ENV = os.getenv("APP_ENV", "development")
+    LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
     SECRET_KEY = os.getenv("SECRET_KEY")
     SQLALCHEMY_DATABASE_URI = os.getenv(
         "DATABASE_URL", "sqlite:///instance/attendance.db"
@@ -25,7 +27,8 @@ class Config:
     SESSION_COOKIE_SECURE = (
         os.getenv("SESSION_COOKIE_SECURE", "true").lower() == "true"
     )
-    MAX_CONTENT_LENGTH = 5 * 1024 * 1024
+    # Leave room for multipart framing while enforcing a 5 MiB image payload.
+    MAX_CONTENT_LENGTH = 6 * 1024 * 1024
     WECHAT_APP_ID = os.getenv("WECHAT_APP_ID")
     WECHAT_APP_SECRET = os.getenv("WECHAT_APP_SECRET")
     WECHAT_MODE = os.getenv("WECHAT_MODE", "live")
@@ -45,3 +48,9 @@ class Config:
     )
     FACE_MATCH_THRESHOLD = float(os.getenv("FACE_MATCH_THRESHOLD", "0.75"))
     TEMPLATE_AES_KEY = os.getenv("TEMPLATE_AES_KEY")
+    IDEMPOTENCY_WAIT_SECONDS = float(
+        os.getenv("IDEMPOTENCY_WAIT_SECONDS", "30")
+    )
+    IDEMPOTENCY_LEASE_SECONDS = float(
+        os.getenv("IDEMPOTENCY_LEASE_SECONDS", "60")
+    )

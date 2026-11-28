@@ -6,6 +6,7 @@ import secrets
 from datetime import timedelta
 
 from flask import current_app
+from sqlalchemy import update
 
 from ..extensions import db
 from ..models import EnrollmentToken, Student, utcnow
@@ -76,15 +77,24 @@ def consume_enrollment_token(
     *,
     commit: bool = True,
 ) -> bool:
+    """Atomically consume an unexpired, unused token exactly once."""
     try:
         target_id = _student_id(student_id)
     except ValueError:
         return False
-    token = active_enrollment_token(raw_token)
-    if not token or token.student_id != target_id:
+    if not raw_token:
         return False
-    token.used_at = utcnow()
-    db.session.flush()
+    now = utcnow()
+    consumed = db.session.execute(
+        update(EnrollmentToken)
+        .where(
+            EnrollmentToken.token_hash == _hash_token(raw_token),
+            EnrollmentToken.student_id == target_id,
+            EnrollmentToken.used_at.is_(None),
+            EnrollmentToken.expires_at > now,
+        )
+        .values(used_at=now)
+    )
     if commit:
         db.session.commit()
-    return True
+    return consumed.rowcount == 1
