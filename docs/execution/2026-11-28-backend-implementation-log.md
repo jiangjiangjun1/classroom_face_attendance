@@ -379,3 +379,28 @@ Status: complete.
 - User-owned `outputs/`, `tools/`, `.codegraph/`, and `.cursor/` remained
   untracked and were not modified, staged, or committed.
 
+### 2026-11-28: Final acceptance, pull request and remote CI
+
+Status: accepted for maintainer review.
+
+- Implementation history was committed on `codex/backend-task-4`; final
+  integration fix commit: `43fdfd5`.
+- Main-agent full verification reproduced `125 passed in 38.93s`.
+- The three critical race tests passed three consecutive focused runs.
+- Compilation, `pip check`, `git diff --check`, `docker compose config`, and
+  Gunicorn configuration validation passed with a temporary review environment.
+- A fresh temporary SQLite database was bootstrapped and served by Gunicorn;
+  the deployment smoke reported `health=healthy login=ok`.
+- Tracked-file scanning found no virtual environment, database/WAL sidecar,
+  real image, biometric template, model weights, key, private key, or real
+  credential. `.env.example` remains the only allowed environment template.
+- Branch `codex/backend-task-4` was pushed to `origin`.
+- Pull request #2 targets `main`:
+  https://github.com/jiangjiangjun1/classroom_face_attendance/pull/2
+- GitHub Actions run `46148570873` completed with both jobs successful:
+  - `test`: success
+  - `deployment-smoke`: success
+- At final verification, PR #2 was open, mergeable, and `clean`.
+- The implementation remains based on the mock face engine for automated tests.
+  No FAR, TAR, EER, real-model accuracy, or latency acceptance claim is made.
+
