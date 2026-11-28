@@ -126,6 +126,28 @@ Result:
   deployment concerns recorded in the Task 2 report.
 - User-owned `outputs/` and `tools/` remained untracked and untouched.
 
+### 2026-11-28: Toolchain re-check
+
+- Codex CLI `0.171.0-alpha.13.2` is executable and completed the Task 2
+  implementation through the non-interactive `codex exec` workflow.
+- The Codex CLI run reported `model: deepseek-flash`, provider `deepseek`,
+  reasoning effort `high`, approval `never`, and sandbox `danger-full-access`.
+- Global Codex configuration uses `model = "deepseek-flash"` and
+  `model_reasoning_effort = "high"`. The Claude subagent environment also uses
+  DeepSeek Flash and effort `high`; no `deepseek-v4-pro` setting remains.
+- The collaboration subagent API answers calls but was not reliable for a
+  controlled probe: it ignored a no-subagent instruction, created an unrelated
+  Task 3 descendant, and produced no probe result. All probe descendants were
+  interrupted. Future Task 3/4 work should use the verified Codex CLI workflow
+  with explicit Flash/high arguments.
+- Git is available at `/usr/local/bin/git`; the GitHub `origin` remote is
+  configured. GitHub CLI (`gh`) is not installed.
+- Python `3.12.10` and pytest `9.2.0` are available in `.venv`. The tool-check
+  run completed with `46 passed in 9.78s`.
+- CodeGraph CLI `0.9.4` and its MCP tools are installed, but this repository has
+  not been initialized. `codegraph status` reports `Not initialized`, so
+  structural CodeGraph queries are unavailable until `codegraph init` is run.
+
 ## Final Acceptance Checklist
 
 - [ ] Task 2 implementation and scoped review complete.
