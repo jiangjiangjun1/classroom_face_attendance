@@ -149,6 +149,29 @@ Result:
   files, 344 nodes, and 752 edges. `codegraph_status` now reports a healthy WAL
   index with full FTS5 support.
 
+### 2026-11-28: Branch topology
+
+- Created local `main` at pre-implementation commit `3fbbfce`.
+- Created `codex/backend-integration` from `main`.
+- Merged `codex/backend-implementation` into `codex/backend-integration` with
+  `--no-ff`; integration commit: `d3e43b8`.
+- Merged `codex/backend-integration` into `main` with `--no-ff`; main merge
+  commit: `f00b55d`.
+- Verified the integrated `main` worktree with:
+
+```text
+.venv/bin/python -m pytest -q
+```
+
+Result:
+
+```text
+46 passed in 12.49s
+```
+
+- No remote push was performed. User-owned `outputs/`, `tools/`, `.codegraph/`,
+  and `.cursor/` files remained untracked.
+
 ## Final Acceptance Checklist
 
 - [ ] Task 2 implementation and scoped review complete.
