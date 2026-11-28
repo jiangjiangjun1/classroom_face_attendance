@@ -3,10 +3,18 @@ from io import BytesIO
 from flask import Blueprint, g, request
 from openpyxl import load_workbook
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import joinedload
 
 from ..audit import write_audit
 from ..extensions import db
-from ..models import ClassGroup, ClassStudent, Student
+from ..models import (
+    ClassGroup,
+    ClassStudent,
+    ConsentRecord,
+    FaceTemplate,
+    Student,
+    WechatIdentity,
+)
 from ..responses import json_response
 from ..security import csrf_required, login_required
 
@@ -32,18 +40,91 @@ def _roster_data(link: ClassStudent) -> dict:
     }
 
 
+def _roster_summaries(
+    student_ids: list[int],
+) -> tuple[set[int], set[int], dict[int, list[FaceTemplate]]]:
+    if not student_ids:
+        return set(), set(), {}
+    identities = set(
+        db.session.execute(
+            db.select(WechatIdentity.student_id).where(
+                WechatIdentity.student_id.in_(student_ids)
+            )
+        ).scalars()
+    )
+    consents = set(
+        db.session.execute(
+            db.select(ConsentRecord.student_id).where(
+                ConsentRecord.student_id.in_(student_ids),
+                ConsentRecord.revoked_at.is_(None),
+            )
+        ).scalars()
+    )
+    templates: dict[int, list[FaceTemplate]] = {}
+    for item in (
+        db.session.execute(
+            db.select(FaceTemplate)
+            .where(FaceTemplate.student_id.in_(student_ids))
+            .order_by(FaceTemplate.student_id, FaceTemplate.id.desc())
+        )
+        .scalars()
+        .all()
+    ):
+        templates.setdefault(item.student_id, []).append(item)
+    return identities, consents, templates
+
+
+def _roster_summary_data(
+    link: ClassStudent,
+    identities: set[int],
+    consents: set[int],
+    templates: dict[int, list[FaceTemplate]],
+) -> dict:
+    data = _roster_data(link)
+    student_templates = templates.get(link.student_id, [])
+    latest_template = student_templates[0] if student_templates else None
+    data.update(
+        {
+            "bound": link.student_id in identities,
+            "consent_granted": link.student_id in consents,
+            "template_status": (
+                latest_template.status if latest_template else None
+            ),
+            "active_template_count": sum(
+                item.status == "active" for item in student_templates
+            ),
+            "model_version": (
+                latest_template.model_version if latest_template else None
+            ),
+        }
+    )
+    return data
+
+
 @bp.get("/<int:class_id>/roster")
 @login_required
 def list_roster(class_id: int):
     class_group = _owned_class(class_id)
     if not class_group:
         return json_response(10004, "班级不存在", http_status=404)
-    rows = db.session.execute(
-        db.select(ClassStudent)
-        .filter_by(class_id=class_id, is_active=True)
-        .order_by(ClassStudent.created_at)
-    ).scalars()
-    return json_response(data=[_roster_data(row) for row in rows])
+    rows = (
+        db.session.execute(
+            db.select(ClassStudent)
+            .options(joinedload(ClassStudent.student))
+            .filter_by(class_id=class_id, is_active=True)
+            .order_by(ClassStudent.created_at)
+        )
+        .scalars()
+        .all()
+    )
+    student_ids = [row.student_id for row in rows]
+    identities, consents, templates = _roster_summaries(student_ids)
+    return json_response(
+        data=[
+            _roster_summary_data(row, identities, consents, templates)
+            for row in rows
+        ]
+    )
 
 
 @bp.post("/<int:class_id>/roster/students")

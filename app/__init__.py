@@ -50,6 +50,7 @@ def create_app(config: dict | None = None) -> Flask:
     from .routes.privacy import bp as privacy_bp
     from .routes.roster import bp as roster_bp
     from .routes.student import bp as student_bp
+    from .routes.student_admin import bp as student_admin_bp
     from .routes.tasks import bp as tasks_bp
     from .routes.tokens import bp as enrollment_tokens_bp
 
@@ -61,6 +62,7 @@ def create_app(config: dict | None = None) -> Flask:
     app.register_blueprint(privacy_bp)
     app.register_blueprint(roster_bp)
     app.register_blueprint(student_bp)
+    app.register_blueprint(student_admin_bp)
     app.register_blueprint(tasks_bp)
     app.register_blueprint(enrollment_tokens_bp)
 
