@@ -541,32 +541,44 @@ supersedes the Fix Round 1 pending-claim concern.
 
 ### Strict TDD Evidence
 
-Focused RED:
+Reviewed-HEAD RED for exact replay and enrollment rejection:
 
 ```text
-5 failed, 1 passed in 3.83s
+5 failed in 2.90s
 ```
 
-The failures were: missing original request ID on a post-inference precondition
-result, missing lease columns/recovery, and enrollment accepting GIF, oversized
-bytes, and oversized dimensions. The valid-JPEG enrollment control passed.
+The failures were: a missing original request ID on a post-inference
+precondition result and enrollment accepting GIF, oversized bytes, oversized
+width, and oversized height. A valid-JPEG enrollment control passed separately.
+
+Expired-claim RED before takeover support:
+
+```text
+1 failed in 0.84s
+```
 
 Focused GREEN:
 
 ```text
-6 passed in 2.56s
+8 passed in 3.07s
 ```
 
-Focused Task 2/3 suite:
+Focused Task 2 suite:
 
 ```text
-63 passed in 24.20s
+30 passed in 7.70s
+```
+
+Focused Task 3 suite:
+
+```text
+48 passed in 16.89s
 ```
 
 Full suite:
 
 ```text
-99 passed in 32.31s
+99 passed in 28.76s
 ```
 
 `compileall` and `git diff --check` passed.

@@ -269,10 +269,12 @@ Status: complete.
 
 Status: complete.
 
-- Focused RED: `5 failed, 1 passed in 3.83s`.
-- Focused GREEN: `6 passed in 2.56s`.
-- Focused Task 2/3: `63 passed in 24.20s`.
-- Full suite: `99 passed in 32.31s`.
+- Reviewed-HEAD RED: `5 failed in 2.90s`.
+- Expired-claim RED: `1 failed in 0.84s`.
+- Focused GREEN: `8 passed in 3.07s`.
+- Focused Task 2: `30 passed in 7.70s`.
+- Focused Task 3: `48 passed in 16.89s`.
+- Full suite: `99 passed in 28.76s`.
 - Post-inference precondition results now retain the original idempotency key;
   direct and HTTP replay are exactly equal with no second inference or write.
 - Pending idempotency claims use a 60-second lease token. One retry atomically
