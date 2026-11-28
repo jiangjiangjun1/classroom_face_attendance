@@ -9,6 +9,8 @@ load_dotenv()
 
 
 class Config:
+    APP_ENV = os.getenv("APP_ENV", "development")
+    LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
     SECRET_KEY = os.getenv("SECRET_KEY")
     SQLALCHEMY_DATABASE_URI = os.getenv(
         "DATABASE_URL", "sqlite:///instance/attendance.db"
@@ -46,3 +48,9 @@ class Config:
     )
     FACE_MATCH_THRESHOLD = float(os.getenv("FACE_MATCH_THRESHOLD", "0.75"))
     TEMPLATE_AES_KEY = os.getenv("TEMPLATE_AES_KEY")
+    IDEMPOTENCY_WAIT_SECONDS = float(
+        os.getenv("IDEMPOTENCY_WAIT_SECONDS", "30")
+    )
+    IDEMPOTENCY_LEASE_SECONDS = float(
+        os.getenv("IDEMPOTENCY_LEASE_SECONDS", "60")
+    )

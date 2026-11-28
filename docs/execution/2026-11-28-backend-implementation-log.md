@@ -265,6 +265,63 @@ Status: complete.
 - User-owned `outputs/`, `tools/`, `.codegraph/`, and `.cursor/` remained
   untracked and were not modified, staged, or committed.
 
+### 2026-11-28: Task 4 privacy, audit, operations, and full verification
+
+Status: complete with documented operational concerns.
+
+- Implemented recursive audit redaction, transaction-safe `write_audit`,
+  teacher-scoped audit APIs, validated request IDs, safe request logging, and
+  health checks that distinguish database and model configuration state.
+- Implemented consent withdrawal and idempotent deletion requests. Deletion
+  removes encrypted templates, WeChat bindings, enrollment tokens, and active
+  consent while anonymizing the student. Attendance and idempotency history stay
+  linked to the anonymized student so foreign keys and result totals survive.
+- Added student/privacy-scoped retrieval after deletion and teacher class-boundary
+  checks for privacy requests and audit records.
+- Replaced remaining consent and enrollment-token timestamp output with explicit
+  UTC `Z` timestamps.
+- Added concrete Task 3 idempotency and Task 4 privacy schema SQL, a Round 1
+  idempotency upgrade script, and migration instructions.
+- Added README, API/deployment docs, Linux Gunicorn Dockerfile, Compose
+  configuration, WSGI entrypoint, `.dockerignore`, all production settings, and
+  Python 3.12 GitHub Actions CI. Explicit setuptools discovery keeps untracked
+  workspace directories from breaking editable installation.
+- Initial Task 4 RED was two collection errors for the absent `app.audit`.
+  Focused GREEN reached `14 passed`.
+- The first full run exposed a stale idempotency precheck race (`19` successes,
+  one generic `20005`). A deterministic regression test failed at
+  `assert 20005 == 0`; the terminal idempotency result is now re-read at the
+  later duplicate checkpoint. The 20-request identical-key case passed ten
+  consecutive runs.
+- Final full suite:
+
+```text
+.venv/bin/python -m pytest -q
+```
+
+Result:
+
+```text
+111 passed in 32.47s
+```
+
+- Seeded mock-engine smoke:
+
+```text
+{'seeded_students': 1, 'rows': 1, 'status': 'present', 'xlsx_bytes': 5639}
+```
+
+- Editable installation, `compileall`, `pip check`, `git diff --check`,
+  migration execution, Compose validation, and Gunicorn `--check-config` passed.
+- Docker image build was attempted but Docker Hub metadata access failed with an
+  authentication EOF before the base image could be pulled. The CI workflow was
+  validated locally but has not run remotely because no push was requested.
+- CI trace: `docs/execution/backend-ci-verification.md`.
+- Full Task 4 report:
+  `.superpowers/sdd/2026-11-28-backend-implementation/task-4-report.md`.
+- User-owned `outputs/`, `tools/`, `.codegraph/`, and `.cursor/` remained
+  untracked and were not modified, staged, or committed.
+
 ### 2026-11-28: Task 3 second review fix round
 
 Status: complete.

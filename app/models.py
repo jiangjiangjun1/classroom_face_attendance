@@ -284,3 +284,27 @@ class AuditLog(db.Model):
     request_id = db.Column(db.String(64))
     detail_json = db.Column(db.Text)
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class PrivacyRequest(db.Model):
+    __tablename__ = "privacy_request"
+
+    id = db.Column(db.Integer, primary_key=True)
+    student_id = db.Column(
+        db.Integer, db.ForeignKey("student.id"), nullable=False, index=True
+    )
+    request_type = db.Column(db.String(32), nullable=False, default="deletion")
+    status = db.Column(db.String(24), nullable=False, default="pending", index=True)
+    reason = db.Column(db.String(500))
+    templates_deleted = db.Column(db.Integer, nullable=False, default=0)
+    consent_revoked = db.Column(db.Integer, nullable=False, default=0)
+    identities_deleted = db.Column(db.Integer, nullable=False, default=0)
+    enrollment_tokens_deleted = db.Column(
+        db.Integer, nullable=False, default=0
+    )
+    requested_at = db.Column(
+        db.DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
+    completed_at = db.Column(db.DateTime(timezone=True))
+
+    student = db.relationship("Student")

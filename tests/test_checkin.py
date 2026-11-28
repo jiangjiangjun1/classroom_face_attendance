@@ -398,6 +398,63 @@ def test_same_idempotency_key_returns_first_result_without_reinference(
         assert len(db.session.execute(db.select(AttendanceAttempt)).scalars().all()) == 1
 
 
+def test_same_key_after_stale_precheck_returns_terminal_success(
+    app, logged_in_client, monkeypatch
+):
+    configure_attendance_services(app)
+    student_id, task_id, public_id, student_client, _ = _student_with_task(
+        app,
+        logged_in_client,
+        student_no="CHECK-STALE-PRECHECK",
+        class_code="CHECK-STALE-PRECHECK",
+        code="check-stale-precheck-student",
+    )
+    grant_consent(student_client)
+    same_face = make_test_image("stale precheck face")
+    create_encrypted_template(app, student_id=student_id, image_bytes=same_face)
+    engine = CountingEngine()
+    app.config["FACE_ENGINE_INSTANCE"] = engine
+
+    first = _post_checkin(
+        student_client,
+        public_id,
+        idempotency_key="stale-precheck-key",
+        image_bytes=same_face,
+    )
+    assert first.status_code == 200
+    assert first.get_json()["code"] == 0
+
+    original_lookup = attendance_module._idempotency_row
+    lookup_count = 0
+
+    def miss_initial_lookup_once(*args, **kwargs):
+        nonlocal lookup_count
+        lookup_count += 1
+        if lookup_count == 1:
+            return None
+        return original_lookup(*args, **kwargs)
+
+    monkeypatch.setattr(
+        attendance_module,
+        "_idempotency_row",
+        miss_initial_lookup_once,
+    )
+    with app.app_context():
+        student = db.session.get(Student, student_id)
+        task = db.session.get(AttendanceTask, task_id)
+        replay = check_in(
+            student,
+            task,
+            same_face,
+            "stale-precheck-key",
+        )
+
+    assert replay.code == 0
+    assert replay.duplicate is False
+    assert replay.request_id == "stale-precheck-key"
+    assert engine.calls == 1
+
+
 def test_failed_attempt_replay_returns_original_terminal_response(
     app, logged_in_client
 ):

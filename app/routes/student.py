@@ -14,6 +14,8 @@ from ..models import (
 )
 from ..responses import json_response
 from ..security import student_required, wechat_session_required
+from ..services.privacy import revoke_active_consent
+from ..services.time import utc_isoformat
 from ..services.tokens import active_enrollment_token, consume_enrollment_token
 from ..wechat import WechatError, create_wechat_client
 
@@ -165,7 +167,7 @@ def get_consent():
         data={
             "notice_version": notice_version,
             "granted": record is not None,
-            "granted_at": record.granted_at.isoformat() if record else None,
+            "granted_at": utc_isoformat(record.granted_at) if record else None,
         }
     )
 
@@ -202,7 +204,7 @@ def grant_consent():
         data={
             "notice_version": record.notice_version,
             "granted": True,
-            "granted_at": record.granted_at.isoformat(),
+            "granted_at": utc_isoformat(record.granted_at),
         }
     )
 
@@ -210,25 +212,11 @@ def grant_consent():
 @bp.post("/consent/revoke")
 @student_required
 def revoke_consent():
-    now = utcnow()
-    consents = db.session.execute(
-        db.select(ConsentRecord).filter_by(
-            student_id=g.student.id, revoked_at=None
-        )
-    ).scalars().all()
-    for record in consents:
-        record.revoked_at = now
-    templates = db.session.execute(
-        db.select(FaceTemplate).filter_by(
-            student_id=g.student.id, status="active"
-        )
-    ).scalars().all()
-    for template in templates:
-        template.status = "revoked"
-    db.session.commit()
+    result = revoke_active_consent(g.student.id)
     return json_response(
         data={
-            "consent_revoked": len(consents),
-            "templates_revoked": len(templates),
+            "consent_revoked": result["consent_revoked"],
+            "templates_revoked": result["templates_revoked"],
+            "revoked_at": utc_isoformat(result["revoked_at"]),
         }
     )

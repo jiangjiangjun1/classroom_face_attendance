@@ -10,13 +10,13 @@ from flask import current_app, g
 from sqlalchemy import or_, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from ..audit import write_audit
 from ..extensions import db
 from ..models import (
     AttendanceAttempt,
     AttendanceIdempotency,
     AttendanceRecord,
     AttendanceTask,
-    AuditLog,
     ClassStudent,
     ConsentRecord,
     FaceTemplate,
@@ -567,24 +567,21 @@ def _write_success(
             similarity=similarity,
             request_id=idempotency_key,
         )
-        audit = AuditLog(
-            event_type="attendance.checkin",
+        write_audit(
+            "attendance.checkin",
+            str(student_id),
+            "attendance_task",
+            str(task_id),
+            "success",
+            getattr(g, "request_id", None),
+            {
+                "status": "present",
+                "similarity": similarity,
+                "model_version": model_version,
+            },
             actor_type="student",
-            actor_id=str(student_id),
-            resource_type="attendance_task",
-            resource_id=str(task_id),
-            result="success",
-            request_id=getattr(g, "request_id", None),
-            detail_json=json.dumps(
-                {
-                    "status": "present",
-                    "similarity": similarity,
-                    "model_version": model_version,
-                },
-                separators=(",", ":"),
-            ),
         )
-        db.session.add_all([record, attempt, audit])
+        db.session.add_all([record, attempt])
         db.session.flush()
         result = CheckInResult(
             code=0,
@@ -720,6 +717,18 @@ def check_in(
             "template_unavailable",
             http_status=409,
         )
+
+    terminal_idempotency = _idempotency_row(
+        task.id, student.id, idempotency_key
+    )
+    terminal_result = (
+        _idempotency_result(terminal_idempotency)
+        if terminal_idempotency is not None
+        else None
+    )
+    if terminal_result is not None:
+        db.session.rollback()
+        return terminal_result
 
     existing = _try_existing_record(task.id, student.id, idempotency_key)
     if existing is not None:
@@ -1043,23 +1052,20 @@ def adjust_attendance(
         reason=normalized_reason,
         teacher_id=teacher_id,
     )
-    audit = AuditLog(
-        event_type="attendance.adjust",
+    write_audit(
+        "attendance.adjust",
+        str(teacher_id),
+        "attendance_task",
+        str(task_id),
+        "success",
+        getattr(g, "request_id", None),
+        {
+            "student_id": student_id,
+            "old_status": current_status,
+            "new_status": normalized_status,
+            "reason": normalized_reason,
+        },
         actor_type="teacher",
-        actor_id=str(teacher_id),
-        resource_type="attendance_task",
-        resource_id=str(task_id),
-        result="success",
-        request_id=getattr(g, "request_id", None),
-        detail_json=json.dumps(
-            {
-                "student_id": student_id,
-                "old_status": current_status,
-                "new_status": normalized_status,
-                "reason": normalized_reason,
-            },
-            separators=(",", ":"),
-        ),
     )
-    db.session.add_all([adjustment, audit])
+    db.session.add(adjustment)
     db.session.commit()

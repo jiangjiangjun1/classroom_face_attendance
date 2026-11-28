@@ -1,8 +1,11 @@
 .venv/
 .env
+*.egg-info/
 *.db
 *.sqlite
 *.sqlite3
+*.sqlite-wal
+*.sqlite-shm
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -12,4 +15,14 @@ instance/
 uploads/
 models/weights/
 artifacts/
+*.pem
+*.key
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.jpg
+*.jpeg
+*.png
+*.webp
 .superpowers/

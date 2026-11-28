@@ -8,6 +8,7 @@ from ..extensions import db
 from ..models import ClassGroup, ClassStudent, Student, utcnow
 from ..responses import json_response
 from ..security import csrf_required, login_required
+from ..services.time import utc_isoformat
 from ..services.tokens import issue_enrollment_token
 
 
@@ -53,6 +54,6 @@ def create_enrollment_token():
         data={
             "student_id": student.id,
             "token": raw_token,
-            "expires_at": (utcnow() + timedelta(seconds=ttl)).isoformat(),
+            "expires_at": utc_isoformat(utcnow() + timedelta(seconds=ttl)),
         }
     )
