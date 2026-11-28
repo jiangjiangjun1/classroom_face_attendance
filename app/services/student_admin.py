@@ -252,6 +252,12 @@ def request_re_enrollment(
     with _immediate_transaction():
         _owned_student(teacher_id, class_id, student_id)
         _deactivate_active_templates(student_id)
+        db.session.execute(
+            delete(EnrollmentToken).where(
+                EnrollmentToken.student_id == student_id,
+                EnrollmentToken.used_at.is_(None),
+            )
+        )
         raw_token = issue_enrollment_token(
             str(student_id),
             commit=False,

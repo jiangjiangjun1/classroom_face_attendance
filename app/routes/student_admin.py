@@ -183,9 +183,11 @@ def request_re_enrollment_action(class_id: int, student_id: int):
         )
     except (StudentAdminNotFound, StudentAdminConflict) as exc:
         return _admin_error_response(exc)
-    return json_response(
+    response, status = json_response(
         data={
             "student_id": student_id,
             "enrollment_token": raw_token,
         }
     )
+    response.headers["Cache-Control"] = "no-store"
+    return response, status

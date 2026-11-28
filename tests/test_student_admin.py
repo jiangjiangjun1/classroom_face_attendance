@@ -18,6 +18,10 @@ from app.models import (
     Teacher,
     WechatIdentity,
 )
+from app.services.tokens import (
+    consume_enrollment_token,
+    issue_enrollment_token,
+)
 from tests.attendance_helpers import create_class, create_student
 
 
@@ -777,6 +781,7 @@ def test_re_enrollment_deactivates_templates_and_returns_one_time_token(
     )
 
     assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
     raw_token = response.get_json()["data"]["enrollment_token"]
     assert raw_token
     with app.app_context():
@@ -790,6 +795,34 @@ def test_re_enrollment_deactivates_templates_and_returns_one_time_token(
         assert len(tokens) == 1
         assert tokens[0].token_hash != raw_token
         assert tokens[0].used_at is None
+
+
+def test_re_enrollment_rotates_unused_tokens_and_rejects_reuse(
+    app, logged_in_client
+):
+    class_id, student_id, _ = _bound_enrolled_student(app)
+    with app.app_context():
+        old_raw_token = issue_enrollment_token(str(student_id))
+
+    response = logged_in_client.post(
+        _lifecycle_url(class_id, student_id, "re-enrollment"),
+        json={"reason": "轮换采集令牌"},
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 200
+    new_raw_token = response.get_json()["data"]["enrollment_token"]
+    assert new_raw_token != old_raw_token
+    with app.app_context():
+        assert (
+            consume_enrollment_token(old_raw_token, str(student_id)) is False
+        )
+        assert (
+            consume_enrollment_token(new_raw_token, str(student_id)) is True
+        )
+        assert (
+            consume_enrollment_token(new_raw_token, str(student_id)) is False
+        )
 
 
 @pytest.mark.parametrize(
@@ -924,6 +957,49 @@ def test_template_action_rejects_template_from_another_student(
     assert response.get_json()["code"] == 10004
     with app.app_context():
         assert db.session.get(FaceTemplate, other_template_id).status == "inactive"
+        assert db.session.execute(db.select(AuditLog)).all() == []
+
+
+@pytest.mark.parametrize(
+    "action",
+    ["unbind", "re-enrollment", "activate", "deactivate"],
+)
+def test_lifecycle_actions_require_teacher_login(client, action):
+    response = client.post(
+        _lifecycle_url(1, 1, action),
+        json=_lifecycle_payload(action, 1),
+    )
+
+    assert response.status_code == 401
+    assert response.get_json()["code"] == 10002
+    assert response.get_json()["message"] == "未登录或登录失效"
+
+
+def test_activation_rejects_revoked_current_consent(
+    app, logged_in_client
+):
+    class_id, student_id, _ = _bound_enrolled_student(app)
+    _, inactive_id = _lifecycle_template_ids(app, student_id)
+    with app.app_context():
+        consent = db.session.execute(
+            db.select(ConsentRecord).filter_by(
+                student_id=student_id,
+                notice_version="notice-current",
+            )
+        ).scalar_one()
+        consent.revoked_at = _timestamp(11)
+        db.session.commit()
+
+    response = logged_in_client.post(
+        _lifecycle_url(class_id, student_id, "activate"),
+        json=_lifecycle_payload("activate", inactive_id),
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 409
+    assert response.get_json()["code"] == 30006
+    with app.app_context():
+        assert db.session.get(FaceTemplate, inactive_id).status == "inactive"
         assert db.session.execute(db.select(AuditLog)).all() == []
 
 
@@ -1212,3 +1288,41 @@ def test_re_enrollment_token_failure_rolls_back_template_changes(
             db.select(EnrollmentToken).filter_by(student_id=student_id)
         ).all() == []
         assert db.session.execute(db.select(AuditLog)).all() == []
+
+
+def test_re_enrollment_issue_failure_rolls_back_token_rotation(
+    app, monkeypatch
+):
+    from app.services import student_admin
+
+    class_id, student_id, _ = _bound_enrolled_student(app)
+    with app.app_context():
+        old_raw_token = issue_enrollment_token(str(student_id))
+        teacher_id = db.session.execute(db.select(Teacher.id)).scalar_one()
+
+        def fail_after_rotation(*args, **kwargs):
+            unused_tokens = db.session.execute(
+                db.select(EnrollmentToken).filter_by(
+                    student_id=student_id,
+                    used_at=None,
+                )
+            ).all()
+            assert unused_tokens == []
+            raise RuntimeError("token unavailable")
+
+        monkeypatch.setattr(
+            student_admin,
+            "issue_enrollment_token",
+            fail_after_rotation,
+        )
+        with pytest.raises(RuntimeError, match="token unavailable"):
+            student_admin.request_re_enrollment(
+                teacher_id,
+                class_id,
+                student_id,
+                "回滚轮换测试",
+            )
+
+        assert (
+            consume_enrollment_token(old_raw_token, str(student_id)) is True
+        )
