@@ -73,3 +73,13 @@ def test_attendance_record_task_student_pair_is_unique(app):
         with pytest.raises(IntegrityError):
             db.session.commit()
         db.session.rollback()
+
+
+def test_sqlite_foreign_keys_are_enforced(app):
+    with app.app_context():
+        db.session.add(
+            ClassStudent(class_id=9999, student_id=9999)
+        )
+        with pytest.raises(IntegrityError):
+            db.session.commit()
+        db.session.rollback()

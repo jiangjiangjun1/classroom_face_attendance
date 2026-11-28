@@ -37,9 +37,12 @@ def client(app):
 
 @pytest.fixture()
 def logged_in_client(client):
+    csrf_token = client.get("/api/v1/auth/csrf").get_json()["data"]["csrf_token"]
+    client.csrf_headers = {"X-CSRF-Token": csrf_token}
     response = client.post(
         "/api/v1/auth/login",
         json={"username": "teacher", "password": "test-password-123"},
+        headers=client.csrf_headers,
     )
     assert response.status_code == 200
     return client

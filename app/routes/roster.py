@@ -6,7 +6,7 @@ from openpyxl import load_workbook
 from ..extensions import db
 from ..models import ClassGroup, ClassStudent, Student
 from ..responses import json_response
-from ..security import login_required
+from ..security import csrf_required, login_required
 
 
 bp = Blueprint("roster", __name__, url_prefix="/api/v1/classes")
@@ -46,6 +46,7 @@ def list_roster(class_id: int):
 
 @bp.post("/<int:class_id>/roster/import")
 @login_required
+@csrf_required
 def import_roster(class_id: int):
     class_group = _owned_class(class_id)
     if not class_group:
@@ -113,6 +114,12 @@ def import_roster(class_id: int):
             student = Student(student_no=student_no, name=name)
             db.session.add(student)
             db.session.flush()
+        elif student.name != name:
+            return json_response(
+                10001,
+                f"第 {student_no} 名学生的姓名与已有记录不一致",
+                http_status=409,
+            )
         existing_link = db.session.execute(
             db.select(ClassStudent).filter_by(
                 class_id=class_id, student_id=student.id

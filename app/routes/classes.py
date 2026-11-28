@@ -3,7 +3,7 @@ from flask import Blueprint, g, request
 from ..extensions import db
 from ..models import ClassGroup
 from ..responses import json_response
-from ..security import login_required
+from ..security import csrf_required, login_required
 
 
 bp = Blueprint("classes", __name__, url_prefix="/api/v1/classes")
@@ -32,6 +32,7 @@ def list_classes():
 
 @bp.post("")
 @login_required
+@csrf_required
 def create_class():
     payload = request.get_json(silent=True) or {}
     class_code = str(payload.get("class_code", "")).strip()
