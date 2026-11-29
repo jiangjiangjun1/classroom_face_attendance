@@ -79,3 +79,10 @@ correction, duplicate replay after consent change, UTC dashboard time, complete
 task index, three-template cap)
 Final integration fix wave: complete (base f309416; implementation commit
 57f80c3; full suite 311 passed; report added; independent re-review pending)
+Final integration fix wave: independently re-reviewed and Approved (implementation
+57f80c3, evidence d40e57c; all original Critical and 6 Important findings closed;
+full suite 311 passed)
+Final integration minors (deferred): explicit CI expected-asset manifest instead
+of glob; exact Asia/Shanghai midnight can format as 24:00; recognition-failure
+test uses a production-impossible similarity shape. Scoped reviewer classified
+all as nonblocking.
