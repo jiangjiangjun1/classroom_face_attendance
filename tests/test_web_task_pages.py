@@ -1,22 +1,19 @@
 from __future__ import annotations
 
-import json
-import subprocess
 from datetime import datetime, timedelta
-from pathlib import Path
 
 import pytest
 
 from app.extensions import db
 from app.models import Teacher
 from tests.attendance_helpers import create_class, create_task
+from tests.web_module_harness import (
+    node_harness_command,
+    run_web_module_harness,
+)
 
 
 def _run_tasks_module(script: str) -> dict:
-    module_url = (
-        Path(__file__).resolve().parents[1]
-        / "app/static/admin/tasks.js"
-    ).as_uri()
     harness = """
 class FakeNode {
   constructor() {
@@ -117,26 +114,15 @@ const flush = async (rounds = 6) => {
   }
 };
 
-await import(__MODULE_URL__);
+await import("./tasks.js");
 __SCRIPT__
 """
-    harness = harness.replace("__MODULE_URL__", json.dumps(module_url))
     harness = harness.replace("__SCRIPT__", script)
-    result = subprocess.run(
-        [
-            "node",
-            "--experimental-default-type=module",
-            "--input-type=module",
-            "-e",
-            harness,
-        ],
-        cwd=Path(__file__).resolve().parents[1],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr or result.stdout
-    return json.loads(result.stdout)
+    return run_web_module_harness("tasks.js", harness)
+
+
+def test_web_node_harness_command_has_no_version_sensitive_flags():
+    assert node_harness_command() == ["node", "harness.mjs"]
 
 
 def test_task_new_page_contains_required_fields(logged_in_client):

@@ -314,3 +314,27 @@ The whole-branch review findings were addressed after Task 9:
 
 This section records implementation scope only. It is not a new browser smoke or
 a final re-review approval.
+
+## CI Node compatibility fix
+
+GitHub backend-ci run `46213696310` / job `141192848271` passed
+`deployment-smoke`, but 11 teacher-Web behavior tests failed because the
+Ubuntu-preinstalled Node rejected the experimental default-type module option
+(`11 failed, 300 passed`).
+
+The behavior-test helpers now copy the production entrypoint and `app.js` into
+a temporary directory containing `{"type":"module"}`, write the harness as a
+native `.mjs` file, and run only `node harness.mjs`. This executes the real
+JavaScript modules without a frontend build or any Node CLI compatibility
+flags. A focused regression test asserts the subprocess command is exactly
+`["node", "harness.mjs"]`; this check is independent of local Node 20.14.0,
+which masks the remote option failure.
+
+Observed verification:
+
+- Focused teacher-Web behavior suites: `38 passed in 7.48s`.
+- Full suite: `312 passed in 86.69s`.
+- Staged `node --check` passed for `app.js`, `audit.js`, `classes.js`,
+  `dashboard.js`, and `tasks.js`.
+- Repository-wide search for the removed experimental option returned no
+  matches.

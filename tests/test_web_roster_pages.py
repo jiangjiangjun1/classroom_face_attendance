@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-import json
 import re
-import subprocess
 from datetime import datetime, timedelta
-from pathlib import Path
 
 import pytest
 
@@ -20,13 +17,10 @@ from app.models import (
     utcnow,
 )
 from tests.attendance_helpers import create_class, create_student
+from tests.web_module_harness import run_web_module_harness
 
 
 def _run_classes_module(script: str) -> dict:
-    module_url = (
-        Path(__file__).resolve().parents[1]
-        / "app/static/admin/classes.js"
-    ).as_uri()
     harness = f"""
 class FakeNode {{
   constructor() {{
@@ -75,31 +69,13 @@ globalThis.document = {{
     return null;
   }},
 }};
-const classesModule = await import({json.dumps(module_url)});
+const classesModule = await import("./classes.js");
 {script}
 """
-    result = subprocess.run(
-        [
-            "node",
-            "--experimental-default-type=module",
-            "--input-type=module",
-            "-e",
-            harness,
-        ],
-        cwd=Path(__file__).resolve().parents[1],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout)
+    return run_web_module_harness("classes.js", harness)
 
 
 def _run_classes_interaction_module(script: str) -> dict:
-    module_url = (
-        Path(__file__).resolve().parents[1]
-        / "app/static/admin/classes.js"
-    ).as_uri()
     harness = """
 class FakeNode {
   constructor() {
@@ -275,26 +251,11 @@ const actionButton = (action, label) => {
   return node;
 };
 
-const classesModule = await import(__MODULE_URL__);
+const classesModule = await import("./classes.js");
 __SCRIPT__
 """
-    harness = harness.replace("__MODULE_URL__", json.dumps(module_url))
     harness = harness.replace("__SCRIPT__", script)
-    result = subprocess.run(
-        [
-            "node",
-            "--experimental-default-type=module",
-            "--input-type=module",
-            "-e",
-            harness,
-        ],
-        cwd=Path(__file__).resolve().parents[1],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr or result.stdout
-    return json.loads(result.stdout)
+    return run_web_module_harness("classes.js", harness)
 
 
 def _teacher_id(app) -> int:
