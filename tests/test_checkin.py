@@ -536,6 +536,57 @@ def test_new_key_after_success_returns_duplicate_without_new_attempt(
         assert len(db.session.execute(db.select(AttendanceAttempt)).scalars().all()) == 1
 
 
+def test_new_key_after_success_returns_duplicate_after_consent_revoked(
+    app, logged_in_client
+):
+    configure_attendance_services(app)
+    student_id, _, public_id, student_client, _ = _student_with_task(
+        app,
+        logged_in_client,
+        student_no="CHECK-DUPLICATE-REVOKED",
+        class_code="CHECK-DUPLICATE-REVOKED",
+        code="check-duplicate-revoked",
+    )
+    grant_consent(student_client)
+    same_face = make_test_image("same face before revocation")
+    create_encrypted_template(app, student_id=student_id, image_bytes=same_face)
+    engine = CountingEngine()
+    app.config["FACE_ENGINE_INSTANCE"] = engine
+
+    first = _post_checkin(
+        student_client,
+        public_id,
+        idempotency_key="success-before-revocation",
+        image_bytes=same_face,
+    )
+    revoked = student_client.post("/api/v1/student/consent/revoke")
+    duplicate = _post_checkin(
+        student_client,
+        public_id,
+        idempotency_key="success-after-revocation",
+        image_bytes=same_face,
+    )
+
+    assert first.get_json()["code"] == 0
+    assert revoked.status_code == 200
+    assert duplicate.get_json()["code"] == 20005
+    assert duplicate.get_json()["data"]["status"] == "present"
+    assert duplicate.get_json()["data"]["duplicate"] is True
+    assert duplicate.get_json()["data"]["request_id"] == (
+        "success-after-revocation"
+    )
+    assert duplicate.get_json()["data"]["checked_at"] == (
+        first.get_json()["data"]["checked_at"]
+    )
+    assert engine.calls == 1
+    with app.app_context():
+        records = db.session.execute(db.select(AttendanceRecord)).scalars().all()
+        attempts = db.session.execute(db.select(AttendanceAttempt)).scalars().all()
+        assert len(records) == 1
+        assert len(attempts) == 1
+        assert records[0].status == "present"
+
+
 def test_file_backed_sqlite_connections_enable_wal_and_busy_timeout(tmp_path):
     app = create_app(
         {

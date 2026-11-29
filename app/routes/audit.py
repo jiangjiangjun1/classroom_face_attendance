@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from flask import Blueprint, g, request
 from sqlalchemy import Integer, and_, cast, or_
 
@@ -18,6 +20,21 @@ from ..services.time import utc_isoformat
 
 
 bp = Blueprint("audit", __name__, url_prefix="/api/v1/audit")
+
+
+def _parse_datetime(value: str | None, field: str) -> datetime | None:
+    if not value or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"{field} 格式无效") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError(f"{field} 必须包含时区")
+    try:
+        return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError(f"{field} 格式无效") from exc
 
 
 def _audit_data(audit: AuditLog) -> dict:
@@ -40,6 +57,10 @@ def _visible_audit_rows(
     *,
     limit: int,
     event_type: str,
+    query: str,
+    start_at: datetime | None,
+    end_at: datetime | None,
+    actor_id: str,
 ) -> list[AuditLog]:
     task_ids = set(
         db.session.execute(
@@ -88,6 +109,23 @@ def _visible_audit_rows(
     )
     if event_type:
         statement = statement.where(AuditLog.event_type == event_type)
+    if actor_id:
+        statement = statement.where(AuditLog.actor_id == actor_id)
+    if start_at:
+        statement = statement.where(AuditLog.created_at >= start_at)
+    if end_at:
+        statement = statement.where(AuditLog.created_at <= end_at)
+    if query:
+        needle = f"%{query}%"
+        statement = statement.where(
+            or_(
+                AuditLog.event_type.ilike(needle),
+                AuditLog.actor_id.ilike(needle),
+                AuditLog.resource_type.ilike(needle),
+                AuditLog.resource_id.ilike(needle),
+                AuditLog.detail_json.ilike(needle),
+            )
+        )
     return list(db.session.execute(statement).scalars())
 
 
@@ -97,10 +135,23 @@ def _list_audit():
     except (TypeError, ValueError):
         return json_response(10001, "limit 必须是整数", http_status=400)
     event_type = str(request.args.get("event_type", "")).strip()
+    query = str(request.args.get("q", "")).strip()
+    actor_id = str(request.args.get("actor_id", "")).strip()
+    try:
+        start_at = _parse_datetime(request.args.get("start_at"), "start_at")
+        end_at = _parse_datetime(request.args.get("end_at"), "end_at")
+        if start_at and end_at and start_at > end_at:
+            raise ValueError("start_at 不能晚于 end_at")
+    except ValueError as exc:
+        return json_response(10001, str(exc), http_status=400)
     rows = _visible_audit_rows(
         g.teacher.id,
         limit=limit,
         event_type=event_type,
+        query=query,
+        start_at=start_at,
+        end_at=end_at,
+        actor_id=actor_id,
     )
     return json_response(data=[_audit_data(audit) for audit in rows])
 

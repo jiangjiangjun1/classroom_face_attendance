@@ -1,0 +1,3 @@
+BEGIN;
+ALTER TABLE attendance_task ADD COLUMN closed_at DATETIME;
+COMMIT;

@@ -158,6 +158,7 @@ class AttendanceTask(db.Model):
     course_name = db.Column(db.String(120), nullable=False)
     start_at = db.Column(db.DateTime(timezone=True), nullable=False)
     end_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    closed_at = db.Column(db.DateTime(timezone=True))
     cancelled_at = db.Column(db.DateTime(timezone=True))
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
 

@@ -1,10 +1,20 @@
 from io import BytesIO
 
-from flask import Blueprint, g, request
+from flask import Blueprint, current_app, g, request
 from openpyxl import load_workbook
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import joinedload
 
+from ..audit import write_audit
 from ..extensions import db
-from ..models import ClassGroup, ClassStudent, Student
+from ..models import (
+    ClassGroup,
+    ClassStudent,
+    ConsentRecord,
+    FaceTemplate,
+    Student,
+    WechatIdentity,
+)
 from ..responses import json_response
 from ..security import csrf_required, login_required
 
@@ -30,18 +40,197 @@ def _roster_data(link: ClassStudent) -> dict:
     }
 
 
+def _roster_summaries(
+    student_ids: list[int],
+) -> tuple[set[int], set[int], dict[int, list[FaceTemplate]]]:
+    if not student_ids:
+        return set(), set(), {}
+    notice_version = str(current_app.config["CONSENT_NOTICE_VERSION"])
+    identities = set(
+        db.session.execute(
+            db.select(WechatIdentity.student_id).where(
+                WechatIdentity.student_id.in_(student_ids)
+            )
+        ).scalars()
+    )
+    consents = set(
+        db.session.execute(
+            db.select(ConsentRecord.student_id).where(
+                ConsentRecord.student_id.in_(student_ids),
+                ConsentRecord.notice_version == notice_version,
+                ConsentRecord.revoked_at.is_(None),
+            )
+        ).scalars()
+    )
+    templates: dict[int, list[FaceTemplate]] = {}
+    for item in (
+        db.session.execute(
+            db.select(FaceTemplate)
+            .where(FaceTemplate.student_id.in_(student_ids))
+            .order_by(FaceTemplate.student_id, FaceTemplate.id.desc())
+        )
+        .scalars()
+        .all()
+    ):
+        templates.setdefault(item.student_id, []).append(item)
+    return identities, consents, templates
+
+
+def _roster_summary_data(
+    link: ClassStudent,
+    identities: set[int],
+    consents: set[int],
+    templates: dict[int, list[FaceTemplate]],
+) -> dict:
+    data = _roster_data(link)
+    student_templates = templates.get(link.student_id, [])
+    latest_template = student_templates[0] if student_templates else None
+    data.update(
+        {
+            "bound": link.student_id in identities,
+            "consent_granted": link.student_id in consents,
+            "template_status": (
+                latest_template.status if latest_template else None
+            ),
+            "active_template_count": sum(
+                item.status == "active" for item in student_templates
+            ),
+            "model_version": (
+                latest_template.model_version if latest_template else None
+            ),
+        }
+    )
+    return data
+
+
 @bp.get("/<int:class_id>/roster")
 @login_required
 def list_roster(class_id: int):
     class_group = _owned_class(class_id)
     if not class_group:
         return json_response(10004, "班级不存在", http_status=404)
-    rows = db.session.execute(
-        db.select(ClassStudent)
-        .filter_by(class_id=class_id, is_active=True)
-        .order_by(ClassStudent.created_at)
-    ).scalars()
-    return json_response(data=[_roster_data(row) for row in rows])
+    rows = (
+        db.session.execute(
+            db.select(ClassStudent)
+            .options(joinedload(ClassStudent.student))
+            .filter_by(class_id=class_id, is_active=True)
+            .order_by(ClassStudent.created_at)
+        )
+        .scalars()
+        .all()
+    )
+    student_ids = [row.student_id for row in rows]
+    identities, consents, templates = _roster_summaries(student_ids)
+    return json_response(
+        data=[
+            _roster_summary_data(row, identities, consents, templates)
+            for row in rows
+        ]
+    )
+
+
+@bp.post("/<int:class_id>/roster/students")
+@login_required
+@csrf_required
+def add_roster_student(class_id: int):
+    class_group = _owned_class(class_id)
+    if class_group is None:
+        return json_response(10004, "班级不存在", http_status=404)
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return json_response(10001, "请求体必须为 JSON 对象", http_status=400)
+    student_no_value = payload.get("student_no")
+    name_value = payload.get("name")
+    if not isinstance(student_no_value, str) or not isinstance(name_value, str):
+        return json_response(10001, "学号和姓名不能为空", http_status=400)
+    student_no = student_no_value.strip()
+    name = name_value.strip()
+    if not student_no or not name:
+        return json_response(10001, "学号和姓名不能为空", http_status=400)
+    student = db.session.execute(
+        db.select(Student).filter_by(student_no=student_no)
+    ).scalar_one_or_none()
+    if student is None:
+        student = Student(student_no=student_no, name=name)
+        db.session.add(student)
+        try:
+            db.session.flush()
+        except IntegrityError:
+            db.session.rollback()
+            return json_response(
+                10001, "学号与已有学生冲突", http_status=409
+            )
+    elif student.status != "active" or student.name != name:
+        return json_response(10001, "学号与已有学生冲突", http_status=409)
+    try:
+        link = db.session.execute(
+            db.select(ClassStudent).filter_by(
+                class_id=class_id, student_id=student.id
+            )
+        ).scalar_one_or_none()
+        if link is not None and link.is_active:
+            return json_response(
+                10001, "学生已在班级名单中", http_status=409
+            )
+        if link is None:
+            link = ClassStudent(class_id=class_id, student_id=student.id)
+            db.session.add(link)
+        else:
+            link.is_active = True
+            link.inactive_at = None
+        write_audit(
+            "roster.student_added",
+            str(g.teacher.id),
+            "student",
+            str(student.id),
+            "success",
+            getattr(g, "request_id", None),
+            {"class_id": class_id},
+            actor_type="teacher",
+        )
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return json_response(10001, "学生已在班级名单中", http_status=409)
+    return json_response(data=_roster_data(link))
+
+
+@bp.patch("/<int:class_id>/roster/students/<int:student_id>")
+@login_required
+@csrf_required
+def update_roster_student(class_id: int, student_id: int):
+    class_group = _owned_class(class_id)
+    if class_group is None:
+        return json_response(10004, "班级不存在", http_status=404)
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return json_response(10001, "请求体必须为 JSON 对象", http_status=400)
+    name_value = payload.get("name")
+    if not isinstance(name_value, str):
+        return json_response(10001, "姓名不能为空", http_status=400)
+    name = name_value.strip()
+    if not name:
+        return json_response(10001, "姓名不能为空", http_status=400)
+    link = db.session.execute(
+        db.select(ClassStudent).filter_by(
+            class_id=class_id, student_id=student_id, is_active=True
+        )
+    ).scalar_one_or_none()
+    if link is None:
+        return json_response(10004, "学生不在班级名单中", http_status=404)
+    link.student.name = name
+    write_audit(
+        "roster.student_updated",
+        str(g.teacher.id),
+        "student",
+        str(link.student.id),
+        "success",
+        getattr(g, "request_id", None),
+        {"class_id": class_id},
+        actor_type="teacher",
+    )
+    db.session.commit()
+    return json_response(data=_roster_data(link))
 
 
 @bp.post("/<int:class_id>/roster/import")

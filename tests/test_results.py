@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
 from sqlalchemy import event
 
 from app.extensions import db
@@ -11,6 +12,7 @@ from app.models import (
     AttendanceTask,
     AuditLog,
     ClassGroup,
+    ClassStudent,
     ConsentRecord,
     ManualAdjustment,
     Student,
@@ -18,7 +20,11 @@ from app.models import (
     utcnow,
 )
 from app.security import hash_password
-from app.services.attendance import adjust_attendance, attendance_rows
+from app.services.attendance import (
+    AttendanceOperationError,
+    adjust_attendance,
+    attendance_rows,
+)
 from tests.attendance_helpers import (
     configure_attendance_services,
     create_class,
@@ -369,6 +375,87 @@ def test_manual_present_overrides_absent_without_creating_face_record(
         assert row["adjustment"]["new_status"] == "present"
 
 
+def test_manual_adjustment_accepts_membership_inactive_after_task_creation(
+    app, logged_in_client
+):
+    configure_attendance_services(app)
+    class_id = create_class(app, class_code="ADJUST-HISTORICAL")
+    student_id = create_student(
+        app,
+        class_id=class_id,
+        student_no="ADJUST-HISTORICAL",
+        name="历史名单学生",
+    )
+    task_id, _ = create_task(app, class_id=class_id)
+    with app.app_context():
+        task = db.session.get(AttendanceTask, task_id)
+        membership = db.session.execute(
+            db.select(ClassStudent).filter_by(
+                class_id=class_id,
+                student_id=student_id,
+            )
+        ).scalar_one()
+        membership.is_active = False
+        membership.inactive_at = task.created_at + timedelta(seconds=1)
+        db.session.commit()
+
+    response = logged_in_client.post(
+        f"/api/v1/tasks/{task_id}/students/{student_id}/adjust",
+        json={"target_status": "present", "reason": "课中已到场"},
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 200
+    data = response.get_json()["data"]
+    assert data["student_id"] == student_id
+    assert data["status"] == "present"
+    assert data["source"] == "manual"
+
+
+@pytest.mark.parametrize(
+    "inactive_offset",
+    [timedelta(0), timedelta(seconds=-1)],
+)
+def test_adjustment_service_excludes_member_inactive_by_task_creation(
+    app, inactive_offset
+):
+    class_id = create_class(
+        app,
+        class_code=f"ADJUST-BEFORE-{inactive_offset.total_seconds()}",
+    )
+    student_id = create_student(
+        app,
+        class_id=class_id,
+        student_no=f"ADJUST-BEFORE-{inactive_offset.total_seconds()}",
+        name="任务前移出学生",
+    )
+    task_id, _ = create_task(app, class_id=class_id)
+    with app.app_context():
+        task = db.session.get(AttendanceTask, task_id)
+        teacher_id = db.session.execute(db.select(Teacher)).scalar_one().id
+        membership = db.session.execute(
+            db.select(ClassStudent).filter_by(
+                class_id=class_id,
+                student_id=student_id,
+            )
+        ).scalar_one()
+        membership.is_active = False
+        membership.inactive_at = task.created_at + inactive_offset
+        db.session.commit()
+
+    with app.app_context():
+        with pytest.raises(AttendanceOperationError) as raised:
+            adjust_attendance(
+                task_id,
+                student_id,
+                "present",
+                "不应接受",
+                teacher_id,
+            )
+
+    assert raised.value.code == 10004
+
+
 def test_attendance_rows_project_template_metadata_without_ciphertext_or_n_plus_one(
     app,
 ):
@@ -460,3 +547,39 @@ def test_adjustment_validates_target_reason_and_roster(
             assert getattr(exc, "code", None) == 10004
         else:
             raise AssertionError("adjust_attendance accepted a non-roster student")
+
+
+def test_adjustment_enforces_120_character_reason_limit(
+    app, logged_in_client
+):
+    configure_attendance_services(app)
+    class_id = create_class(app, class_code="ADJUST-REASON-LIMIT")
+    student_id = create_student(
+        app,
+        class_id=class_id,
+        student_no="ADJUST-REASON-LIMIT",
+        name="原因长度学生",
+    )
+    task_id, _ = create_task(app, class_id=class_id)
+    url = f"/api/v1/tasks/{task_id}/students/{student_id}/adjust"
+
+    too_long = logged_in_client.post(
+        url,
+        json={"target_status": "present", "reason": "x" * 121},
+        headers=logged_in_client.csrf_headers,
+    )
+    at_limit = logged_in_client.post(
+        url,
+        json={"target_status": "present", "reason": "y" * 120},
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert too_long.status_code == 400
+    assert too_long.get_json()["code"] == 10001
+    assert at_limit.status_code == 200
+    with app.app_context():
+        adjustments = db.session.execute(
+            db.select(ManualAdjustment).filter_by(task_id=task_id)
+        ).scalars().all()
+        assert len(adjustments) == 1
+        assert len(adjustments[0].reason) == 120

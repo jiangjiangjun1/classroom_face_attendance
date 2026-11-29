@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 from flask import Blueprint, g, request
 
+from ..audit import write_audit
 from ..extensions import db
 from ..models import AttendanceTask, ClassGroup, ClassStudent, utcnow
 from ..responses import json_response
@@ -49,6 +50,27 @@ def _task_data(task: AttendanceTask, now: datetime | None = None) -> dict:
         "state": task_state(task, current),
         "qr_payload": _qr_payload(task.public_id),
     }
+
+
+def _lifecycle_task(task_id: int) -> AttendanceTask | None:
+    return db.session.execute(
+        db.select(AttendanceTask).filter_by(
+            id=task_id, teacher_id=g.teacher.id
+        )
+    ).scalar_one_or_none()
+
+
+def _lifecycle_reason() -> str | None:
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return None
+    reason = payload.get("reason")
+    if not isinstance(reason, str):
+        return None
+    normalized = reason.strip()
+    if not normalized or len(normalized) > 120:
+        return None
+    return normalized
 
 
 @bp.get("")
@@ -105,6 +127,65 @@ def create_task():
         end_at=end_at,
     )
     db.session.add(task)
+    db.session.commit()
+    return json_response(data=_task_data(task))
+
+
+@bp.post("/<int:task_id>/end")
+@login_required
+@csrf_required
+def end_task(task_id: int):
+    task = _lifecycle_task(task_id)
+    if task is None:
+        return json_response(10004, "任务不存在", http_status=404)
+    reason = _lifecycle_reason()
+    if reason is None:
+        return json_response(
+            10001, "结束任务必须填写原因且不超过 120 字", http_status=400
+        )
+    if task.cancelled_at is not None:
+        return json_response(20003, "任务已取消", http_status=409)
+    if task.closed_at is None:
+        task.closed_at = utcnow()
+        write_audit(
+            "attendance.task_ended",
+            str(g.teacher.id),
+            "attendance_task",
+            str(task.id),
+            "success",
+            getattr(g, "request_id", None),
+            {"reason": reason},
+            actor_type="teacher",
+        )
+        db.session.commit()
+    return json_response(data=_task_data(task))
+
+
+@bp.post("/<int:task_id>/cancel")
+@login_required
+@csrf_required
+def cancel_task(task_id: int):
+    task = _lifecycle_task(task_id)
+    if task is None:
+        return json_response(10004, "任务不存在", http_status=404)
+    reason = _lifecycle_reason()
+    if reason is None:
+        return json_response(
+            10001, "取消任务必须填写原因且不超过 120 字", http_status=400
+        )
+    if task.cancelled_at is not None:
+        return json_response(20003, "任务已取消", http_status=409)
+    task.cancelled_at = utcnow()
+    write_audit(
+        "attendance.task_cancelled",
+        str(g.teacher.id),
+        "attendance_task",
+        str(task.id),
+        "success",
+        getattr(g, "request_id", None),
+        {"reason": reason},
+        actor_type="teacher",
+    )
     db.session.commit()
     return json_response(data=_task_data(task))
 

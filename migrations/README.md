@@ -41,5 +41,15 @@ sqlite3 instance/attendance.db \
   < migrations/2026-11-28_final_integration.sql
 ```
 
+For a database created before explicit teacher task close support, check
+`attendance_task` first and apply the `closed_at` migration only when the column
+is absent:
+
+```bash
+sqlite3 instance/attendance.db 'PRAGMA table_info(attendance_task);'
+sqlite3 instance/attendance.db \
+  < migrations/2026-11-29_task_closed_at.sql
+```
+
 Back up the database before migration. Do not commit database files, backups,
 face images, encrypted templates, model weights, or keys.

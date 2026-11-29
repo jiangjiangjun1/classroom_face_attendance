@@ -1,0 +1,863 @@
+{% extends "admin/base.html" %}
+
+{% block title %}{{ task.course_name }} · 考勤结果{% endblock %}
+{% block page_title %}考勤结果{% endblock %}
+
+{% block content %}
+{% set state_labels = {
+  "scheduled": "待开始",
+  "open": "进行中",
+  "closed": "已结束",
+  "cancelled": "已取消"
+} %}
+<style>
+  .task-detail-page {
+    display: grid;
+    gap: 20px;
+  }
+
+  .task-detail-hero {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 22px;
+  }
+
+  .task-detail-hero h2 {
+    margin: 7px 0;
+    font-size: 26px;
+    line-height: 1.2;
+  }
+
+  .task-detail-hero p {
+    margin: 0;
+    color: var(--muted);
+    line-height: 1.7;
+  }
+
+  .task-detail-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .task-secondary {
+    color: var(--teal);
+    border-color: rgba(15, 118, 110, 0.22);
+    background: var(--paper);
+  }
+
+  .task-secondary:hover:not(:disabled) {
+    background: var(--teal-soft);
+  }
+
+  .task-danger {
+    color: var(--red);
+    border-color: rgba(180, 35, 24, 0.22);
+    background: #FFF8F7;
+  }
+
+  .task-danger:hover:not(:disabled) {
+    background: #FEF3F2;
+  }
+
+  .task-summary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 18px;
+    padding: 17px 19px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background: var(--paper);
+    box-shadow: 0 8px 24px rgba(18, 41, 67, 0.05);
+  }
+
+  .task-summary__main {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .task-state {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: 999px;
+    color: var(--teal);
+    background: var(--teal-soft);
+    font-size: 9px;
+    font-weight: 700;
+  }
+
+  .task-state::before {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    content: "";
+  }
+
+  .task-state[data-state="closed"],
+  .task-state[data-state="cancelled"] {
+    color: var(--muted);
+    background: var(--background);
+  }
+
+  .task-state[data-state="scheduled"] {
+    color: var(--amber);
+    background: #FFFAEB;
+  }
+
+  .task-summary__meta {
+    min-width: 0;
+  }
+
+  .task-summary__meta strong,
+  .task-summary__meta span {
+    display: block;
+  }
+
+  .task-summary__meta strong {
+    overflow: hidden;
+    font-size: 13px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .task-summary__meta span {
+    margin-top: 4px;
+    color: var(--muted);
+    font-size: 10px;
+  }
+
+  .task-summary__total {
+    color: var(--muted);
+    font-size: 10px;
+    white-space: nowrap;
+  }
+
+  .task-summary__total strong {
+    color: var(--ink);
+    font-size: 22px;
+  }
+
+  .task-metrics {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .task-metric {
+    padding: 15px 16px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--paper);
+  }
+
+  .task-metric span,
+  .task-metric strong {
+    display: block;
+  }
+
+  .task-metric span {
+    color: var(--muted);
+    font-size: 9px;
+  }
+
+  .task-metric strong {
+    margin-top: 7px;
+    font-size: 22px;
+  }
+
+  .task-results-card {
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background: var(--paper);
+    box-shadow: 0 12px 34px rgba(18, 41, 67, 0.07);
+  }
+
+  .task-results-card__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 17px 19px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .task-results-card__head h3 {
+    margin: 0;
+    font-size: 15px;
+  }
+
+  .task-results-card__head p {
+    margin: 4px 0 0;
+    color: var(--muted);
+    font-size: 9px;
+  }
+
+  .task-filter {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+    font-size: 9px;
+  }
+
+  .task-filter select {
+    min-height: 34px;
+    padding: 7px 28px 7px 10px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    outline: none;
+    background: var(--paper);
+    font-size: 10px;
+  }
+
+  .task-filter select:focus {
+    border-color: var(--teal);
+    box-shadow: var(--ring);
+  }
+
+  .task-table-scroll {
+    overflow-x: auto;
+  }
+
+  .task-results-table {
+    width: 100%;
+    border-collapse: collapse;
+    white-space: nowrap;
+  }
+
+  .task-results-table th,
+  .task-results-table td {
+    padding: 13px 16px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    vertical-align: middle;
+  }
+
+  .task-results-table th {
+    color: var(--muted);
+    background: #FAFCFD;
+    font-size: 9px;
+    font-weight: 650;
+    letter-spacing: 0.03em;
+  }
+
+  .task-results-table td {
+    font-size: 11px;
+  }
+
+  .task-results-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .task-student strong,
+  .task-student small {
+    display: block;
+  }
+
+  .task-student strong {
+    margin-bottom: 3px;
+    font-size: 12px;
+  }
+
+  .task-student small,
+  .task-time small {
+    color: var(--muted);
+    font-size: 9px;
+  }
+
+  .task-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 8px;
+    border-radius: 999px;
+    color: var(--muted);
+    background: var(--background);
+    font-size: 9px;
+    font-weight: 650;
+  }
+
+  .task-status::before {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    content: "";
+  }
+
+  .task-status[data-status="present"] {
+    color: var(--green);
+    background: #ECFDF3;
+  }
+
+  .task-status[data-status="excused"] {
+    color: var(--violet);
+    background: #F4F3FF;
+  }
+
+  .task-status[data-status="revoked"],
+  .task-status[data-status="consent_missing"] {
+    color: var(--red);
+    background: #FEF3F2;
+  }
+
+  .task-status[data-status="recognition_failed"],
+  .task-status[data-status="template_unavailable"],
+  .task-status[data-status="unregistered"] {
+    color: var(--amber);
+    background: #FFFAEB;
+  }
+
+  .task-row-button {
+    min-height: 30px;
+    padding: 6px 10px;
+    font-size: 9px;
+  }
+
+  .task-row-note {
+    display: block;
+    max-width: 230px;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 9px;
+    text-overflow: ellipsis;
+  }
+
+  .task-table-state {
+    padding: 44px 22px;
+    color: var(--muted);
+    text-align: center;
+  }
+
+  .task-table-state strong {
+    display: block;
+    margin-bottom: 6px;
+    color: var(--ink);
+    font-size: 13px;
+  }
+
+  .task-table-state[hidden],
+  .task-results-table[hidden] {
+    display: none;
+  }
+
+  .task-loading {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .task-loading::before {
+    width: 13px;
+    height: 13px;
+    border: 2px solid var(--teal-soft);
+    border-top-color: var(--teal);
+    border-radius: 50%;
+    content: "";
+    animation: task-spin 700ms linear infinite;
+  }
+
+  @keyframes task-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .task-dialog {
+    width: min(530px, calc(100vw - 32px));
+    max-height: calc(100vh - 48px);
+    padding: 0;
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    color: var(--ink);
+    background: var(--paper);
+    box-shadow: 0 30px 90px rgba(16, 42, 67, 0.26);
+  }
+
+  dialog::backdrop {
+    background: rgba(16, 42, 67, 0.46);
+    backdrop-filter: blur(3px);
+  }
+
+  .task-dialog-panel {
+    padding: 22px;
+  }
+
+  .task-dialog-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 18px;
+  }
+
+  .task-dialog-head h2 {
+    margin: 6px 0 0;
+    font-size: 19px;
+  }
+
+  .task-dialog-head p {
+    margin: 6px 0 0;
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 1.65;
+  }
+
+  .task-icon-button {
+    display: grid;
+    width: 28px;
+    height: 28px;
+    flex: 0 0 28px;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    color: var(--muted);
+    background: transparent;
+    cursor: pointer;
+    font-size: 18px;
+  }
+
+  .task-icon-button:hover,
+  .task-icon-button:focus-visible {
+    background: var(--background);
+    outline: none;
+  }
+
+  .task-dialog-form {
+    display: grid;
+    gap: 14px;
+  }
+
+  .task-field {
+    display: grid;
+    gap: 8px;
+    font-size: 11px;
+    font-weight: 650;
+  }
+
+  .task-field small {
+    color: var(--muted);
+    font-size: 9px;
+    font-weight: 400;
+  }
+
+  .task-field select,
+  .task-field textarea {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    outline: none;
+    background: var(--paper);
+    font-size: 12px;
+    font-weight: 400;
+  }
+
+  .task-field select {
+    min-height: 42px;
+  }
+
+  .task-field textarea {
+    min-height: 92px;
+    resize: vertical;
+    line-height: 1.65;
+  }
+
+  .task-field select:focus,
+  .task-field textarea:focus {
+    border-color: var(--teal);
+    box-shadow: var(--ring);
+  }
+
+  .task-dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 19px;
+  }
+
+  .task-dialog-message {
+    padding: 10px 12px;
+    border-radius: 9px;
+    color: var(--red);
+    background: #FFF4F2;
+    font-size: 10px;
+    line-height: 1.65;
+  }
+
+  .task-dialog-message[hidden] {
+    display: none;
+  }
+
+  .task-qr-figure {
+    display: grid;
+    justify-items: center;
+    gap: 12px;
+    margin: 0;
+    padding: 18px;
+    border: 1px dashed rgba(15, 118, 110, 0.28);
+    border-radius: 14px;
+    background: #F7FCFB;
+  }
+
+  .task-qr-figure img {
+    width: min(320px, 100%);
+    height: auto;
+    padding: 10px;
+    border-radius: 10px;
+    background: #FFF;
+  }
+
+  .task-qr-figure figcaption {
+    display: grid;
+    justify-items: center;
+    gap: 4px;
+    text-align: center;
+  }
+
+  .task-qr-figure strong {
+    font-size: 12px;
+  }
+
+  .task-qr-figure span {
+    color: var(--muted);
+    font-size: 9px;
+  }
+
+  .task-qr-meta {
+    display: grid;
+    gap: 10px;
+    margin: 15px 0 0;
+  }
+
+  .task-qr-meta div {
+    display: grid;
+    gap: 5px;
+  }
+
+  .task-qr-meta dt {
+    color: var(--muted);
+    font-size: 9px;
+  }
+
+  .task-qr-meta dd {
+    margin: 0;
+  }
+
+  .task-qr-meta code {
+    display: block;
+    padding: 9px 10px;
+    overflow-wrap: anywhere;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: #FAFCFD;
+    font-size: 10px;
+  }
+
+  @media (max-width: 940px) {
+    .task-detail-hero {
+      align-items: flex-start;
+      flex-direction: column;
+    }
+
+    .task-detail-actions {
+      justify-content: flex-start;
+    }
+
+    .task-metrics {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 640px) {
+    .task-summary {
+      grid-template-columns: 1fr;
+    }
+
+    .task-results-card__head {
+      align-items: flex-start;
+      flex-direction: column;
+    }
+
+    .task-filter {
+      width: 100%;
+    }
+
+    .task-filter select {
+      flex: 1;
+    }
+  }
+
+  @media print {
+    .sidebar,
+    .topbar,
+    .task-detail-hero,
+    .task-summary,
+    .task-metrics,
+    .task-results-card {
+      display: none !important;
+    }
+
+    .app-main {
+      margin: 0;
+    }
+
+    .content {
+      padding: 0;
+    }
+
+    #task-qr-dialog {
+      display: block;
+      width: 100%;
+      max-height: none;
+      border: 0;
+      box-shadow: none;
+    }
+
+    .task-dialog-actions {
+      display: none;
+    }
+  }
+</style>
+
+<div
+  class="task-detail-page"
+  id="task-detail-page"
+  data-task-id="{{ task.id }}"
+>
+  <section class="task-detail-hero">
+    <div>
+      <span class="eyebrow">T06 / T07 · 全量名单结果</span>
+      <h2>{{ task.course_name }}</h2>
+      <p>{{ task.class_group.name }} · {{ start_display }} 至 {{ end_display }}</p>
+    </div>
+    <div class="task-detail-actions" aria-label="任务操作">
+      <a class="button task-secondary" href="/admin">返回任务总览</a>
+      <button class="button task-secondary" type="button" data-open-task-dialog="task-qr-dialog">
+        签到二维码
+      </button>
+      <a
+        class="button task-secondary"
+        id="export-results"
+        href="{{ url_for('attendance.export_task_attendance', task_id=task.id) }}"
+      >
+        导出 Excel
+      </a>
+      {% if state != "cancelled" %}
+        <button
+          class="button task-secondary"
+          type="button"
+          data-lifecycle-action="end"
+          {% if state == "closed" %}disabled{% endif %}
+        >
+          结束任务
+        </button>
+      {% endif %}
+      <button
+        class="button task-danger"
+        type="button"
+        data-lifecycle-action="cancel"
+        {% if state == "cancelled" %}disabled{% endif %}
+      >
+        取消任务
+      </button>
+    </div>
+  </section>
+
+  <section class="task-summary" aria-label="任务状态与时间">
+    <div class="task-summary__main">
+      <span class="task-state" id="task-state" data-state="{{ state }}">{{ state_labels[state] }}</span>
+      <div class="task-summary__meta">
+        <strong>{{ task.public_id }}</strong>
+        <span>{{ start_display }} 至 {{ end_display }}</span>
+      </div>
+    </div>
+    <div class="task-summary__total">
+      应到 <strong id="result-total">--</strong> 人
+    </div>
+  </section>
+
+  <section class="task-metrics" id="task-metrics" aria-label="考勤状态统计">
+    <div class="task-metric">
+      <span>已签到</span>
+      <strong data-summary-status="present">--</strong>
+    </div>
+    <div class="task-metric">
+      <span>未签到</span>
+      <strong data-summary-status="absent">--</strong>
+    </div>
+    <div class="task-metric">
+      <span>免考勤</span>
+      <strong data-summary-status="excused">--</strong>
+    </div>
+    <div class="task-metric">
+      <span>已撤销</span>
+      <strong data-summary-status="revoked">--</strong>
+    </div>
+  </section>
+
+  <section
+    class="task-results-card"
+    id="attendance-results"
+    aria-labelledby="attendance-results-title"
+  >
+    <header class="task-results-card__head">
+      <div>
+        <h3 id="attendance-results-title">学生考勤结果</h3>
+        <p>完整名单来自任务所属班级；教师更正会保留审计记录。</p>
+      </div>
+      <label class="task-filter">
+        <span>状态筛选</span>
+        <select id="status-filter">
+          <option value="all">全部状态</option>
+          <option value="present">已签到</option>
+          <option value="absent">未签到</option>
+          <option value="unregistered">未注册</option>
+          <option value="consent_missing">未授权</option>
+          <option value="template_unavailable">模板不可用</option>
+          <option value="recognition_failed">识别失败</option>
+          <option value="excused">免考勤</option>
+          <option value="revoked">已撤销</option>
+        </select>
+      </label>
+    </header>
+
+    <div class="table-scroll task-table-scroll">
+      <table class="task-results-table" id="attendance-results-table" hidden>
+        <thead>
+          <tr>
+            <th scope="col">学生</th>
+            <th scope="col">考勤状态</th>
+            <th scope="col">记录来源</th>
+            <th scope="col">记录时间</th>
+            <th scope="col">相似度</th>
+            <th scope="col">最近识别证据</th>
+            <th scope="col">最近更正</th>
+            <th scope="col"><span>操作</span></th>
+          </tr>
+        </thead>
+        <tbody id="attendance-results-body"></tbody>
+      </table>
+
+      <div class="task-table-state" id="task-loading" role="status" hidden>
+        <span class="task-loading">正在加载考勤结果…</span>
+      </div>
+      <div class="task-table-state" id="task-empty" hidden>
+        <strong id="task-empty-title">当前任务还没有应到学生</strong>
+        <span id="task-empty-message">请先维护班级名单。</span>
+      </div>
+      <div class="task-table-state" id="task-error" role="alert" hidden>
+        <strong>考勤结果未加载</strong>
+        <span id="task-error-message">请稍后重试。</span>
+      </div>
+    </div>
+  </section>
+
+  <div class="task-dialog-message" id="task-action-message" role="status" hidden></div>
+</div>
+
+<dialog class="task-dialog" id="correction-dialog" aria-labelledby="correction-title">
+  <form class="task-dialog-panel task-dialog-form" id="correction-form" novalidate>
+    <div class="task-dialog-head">
+      <div>
+        <span class="eyebrow">T07 · 人工更正</span>
+        <h2 id="correction-title">更正考勤状态</h2>
+        <p id="correction-student">请选择状态并填写原因。</p>
+      </div>
+      <button
+        class="task-icon-button"
+        type="button"
+        data-close-task-dialog="correction-dialog"
+        aria-label="关闭更正弹窗"
+      >×</button>
+    </div>
+
+    <input type="hidden" id="correction-student-id" name="student_id">
+    <label class="task-field">
+      <span>目标状态</span>
+      <select id="target_status" name="target_status" required>
+        <option value="present">已签到</option>
+        <option value="absent">未签到</option>
+        <option value="excused">免考勤</option>
+        <option value="revoked">已撤销</option>
+      </select>
+    </label>
+    <label class="task-field">
+      <span>更正原因</span>
+      <textarea
+        id="correction-reason"
+        name="reason"
+        maxlength="120"
+        required
+        placeholder="说明本次人工更正的依据"
+      ></textarea>
+      <small>必填，最多 120 个字符，提交前需要再次确认。</small>
+    </label>
+    <div class="task-dialog-message" id="correction-error" role="alert" hidden></div>
+    <div class="task-dialog-actions">
+      <button
+        class="button task-secondary"
+        type="button"
+        data-close-task-dialog="correction-dialog"
+      >取消</button>
+      <button class="button button--primary" type="submit">保存更正</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="task-dialog" id="lifecycle-dialog" aria-labelledby="lifecycle-title">
+  <form class="task-dialog-panel task-dialog-form" id="lifecycle-form" novalidate>
+    <div class="task-dialog-head">
+      <div>
+        <span class="eyebrow">任务生命周期</span>
+        <h2 id="lifecycle-title">结束任务</h2>
+        <p id="lifecycle-description">任务结束后不再接受新的签到。</p>
+      </div>
+      <button
+        class="task-icon-button"
+        type="button"
+        data-close-task-dialog="lifecycle-dialog"
+        aria-label="关闭生命周期弹窗"
+      >×</button>
+    </div>
+
+    <input type="hidden" id="lifecycle-action" name="action">
+    <label class="task-field">
+      <span>操作原因</span>
+      <textarea
+        id="lifecycle-reason"
+        name="reason"
+        maxlength="120"
+        required
+        placeholder="说明结束或取消任务的原因"
+      ></textarea>
+      <small>必填，最多 120 个字符，提交前需要再次确认。</small>
+    </label>
+    <div class="task-dialog-message" id="lifecycle-error" role="alert" hidden></div>
+    <div class="task-dialog-actions">
+      <button
+        class="button task-secondary"
+        type="button"
+        data-close-task-dialog="lifecycle-dialog"
+      >返回</button>
+      <button class="button button--primary" type="submit">确认操作</button>
+    </div>
+  </form>
+</dialog>
+
+{% include "admin/task_qr.html" %}
+
+<script type="module" src="{{ url_for('static', filename='admin/tasks.js') }}"></script>
+{% endblock %}

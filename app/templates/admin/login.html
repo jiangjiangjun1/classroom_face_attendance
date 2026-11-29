@@ -1,0 +1,73 @@
+{% extends "admin/base.html" %}
+
+{% block title %}教师登录{% endblock %}
+{% block body_class %}auth-body{% endblock %}
+
+{% block body %}
+<main class="auth-shell">
+  <section class="brand-panel" aria-labelledby="product-title">
+    <div class="brand-panel__content">
+      <div class="brand brand--light">
+        <span class="brand__mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" role="presentation">
+            <path d="M4 5.5 12 2l8 3.5v5.8c0 4.8-3.2 8.6-8 10.7-4.8-2.1-8-5.9-8-10.7V5.5Z"/>
+            <path d="m8 12 2.6 2.6L16.5 8.7"/>
+          </svg>
+        </span>
+        <span>
+          <strong id="product-title">课堂人脸考勤</strong>
+          <small>教师管理端</small>
+        </span>
+      </div>
+      <div class="brand-panel__copy">
+        <span class="eyebrow eyebrow--light">可信的课堂出勤记录</span>
+        <h1>让每一次点名<br>清晰、可靠、可追溯。</h1>
+        <p>面向教师的课堂考勤工作台，集中管理班级名单、考勤任务与异常处理。</p>
+      </div>
+      <ul class="trust-list" aria-label="系统可信规则">
+        <li><span>01</span>身份与班级范围双重校验</li>
+        <li><span>02</span>敏感生物特征加密保存</li>
+        <li><span>03</span>关键操作自动写入审计记录</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="auth-panel" aria-labelledby="login-title">
+    <div class="auth-card">
+      <div class="auth-card__heading">
+        <span class="eyebrow">教师登录</span>
+        <h2 id="login-title">欢迎回来</h2>
+        <p>使用教师账号进入课堂考勤管理端。</p>
+      </div>
+
+      <div id="error-region" class="alert alert--error" role="alert" aria-live="assertive" hidden>
+        <div>
+          <strong data-error-message>登录未完成</strong>
+          <p id="error-request-id" hidden></p>
+        </div>
+        <button class="icon-button" type="button" data-dismiss-error aria-label="关闭提示">×</button>
+      </div>
+
+      <form id="login-form" class="auth-form" novalidate>
+        <label class="field">
+          <span>教师账号</span>
+          <input id="login-username" name="username" type="text" autocomplete="username" required autofocus>
+        </label>
+        <label class="field">
+          <span>密码</span>
+          <span class="password-control">
+            <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+            <button type="button" data-toggle-password="login-password">显示</button>
+          </span>
+        </label>
+        <button class="button button--primary button--block" type="submit" data-submit-label="登录">登录</button>
+      </form>
+
+      <p class="security-note">
+        <span aria-hidden="true">i</span>
+        首次登录必须修改初始密码。连续输错密码会暂时锁定账号。
+      </p>
+    </div>
+  </section>
+</main>
+{% endblock %}

@@ -1,0 +1,451 @@
+{% extends "admin/base.html" %}
+
+{% block title %}任务总览{% endblock %}
+{% block page_title %}任务总览{% endblock %}
+
+{% block content %}
+<style>
+  .dashboard-page {
+    display: grid;
+    gap: 22px;
+  }
+
+  .dashboard-intro {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 24px;
+  }
+
+  .dashboard-intro h2 {
+    margin: 7px 0;
+    font-size: 25px;
+    line-height: 1.2;
+  }
+
+  .dashboard-intro p {
+    margin: 0;
+    color: var(--muted);
+  }
+
+  .dashboard-intro__actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .dashboard-period {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 11px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    color: var(--muted);
+    background: var(--paper);
+    font-size: 10px;
+    white-space: nowrap;
+  }
+
+  .dashboard-period::before {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--teal);
+    box-shadow: 0 0 0 4px var(--teal-soft);
+    content: "";
+  }
+
+  .metric-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+  }
+
+  .metric-card {
+    position: relative;
+    display: grid;
+    min-height: 146px;
+    align-content: space-between;
+    overflow: hidden;
+    padding: 20px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background:
+      linear-gradient(145deg, rgba(255, 255, 255, 0.96), rgba(243, 246, 250, 0.78));
+    box-shadow: 0 8px 28px rgba(18, 41, 67, 0.06);
+    transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+  }
+
+  .metric-card::after {
+    position: absolute;
+    right: -22px;
+    bottom: -36px;
+    width: 96px;
+    height: 96px;
+    border: 18px solid var(--teal-soft);
+    border-radius: 50%;
+    content: "";
+    opacity: 0.62;
+  }
+
+  .metric-card:hover,
+  .metric-card:focus-visible {
+    transform: translateY(-2px);
+    border-color: rgba(15, 118, 110, 0.32);
+    box-shadow: 0 14px 34px rgba(18, 41, 67, 0.10);
+    outline: none;
+  }
+
+  .metric-card__label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 650;
+  }
+
+  .metric-card__label span {
+    display: grid;
+    width: 27px;
+    height: 27px;
+    place-items: center;
+    border-radius: 8px;
+    color: var(--teal);
+    background: var(--teal-soft);
+    font-size: 13px;
+  }
+
+  .metric-card strong {
+    position: relative;
+    z-index: 1;
+    font-family: "Bodoni 72", "Songti SC", serif;
+    font-size: 38px;
+    font-weight: 600;
+    letter-spacing: -0.05em;
+    line-height: 1;
+  }
+
+  .metric-card small {
+    position: relative;
+    z-index: 1;
+    color: var(--muted);
+    font-size: 10px;
+  }
+
+  .metric-card[data-tone="blue"] .metric-card__label span {
+    color: var(--blue);
+    background: #EDF4FC;
+  }
+
+  .metric-card[data-tone="amber"] .metric-card__label span {
+    color: var(--amber);
+    background: #FFFAEB;
+  }
+
+  .metric-card[data-tone="red"] .metric-card__label span {
+    color: var(--red);
+    background: #FEF3F2;
+  }
+
+  .dashboard-panel {
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background: var(--paper);
+    box-shadow: 0 10px 32px rgba(18, 41, 67, 0.07);
+  }
+
+  .dashboard-panel__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 20px 22px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .dashboard-panel__head h3 {
+    margin: 0;
+    font-size: 15px;
+  }
+
+  .dashboard-panel__head p {
+    margin: 4px 0 0;
+    color: var(--muted);
+    font-size: 10px;
+  }
+
+  .filter-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .filter-tab {
+    padding: 7px 10px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    color: var(--muted);
+    background: var(--paper);
+    cursor: pointer;
+    font-size: 10px;
+  }
+
+  .filter-tab:hover,
+  .filter-tab:focus-visible,
+  .filter-tab[aria-pressed="true"] {
+    border-color: rgba(15, 118, 110, 0.32);
+    color: var(--teal);
+    background: var(--teal-soft);
+    outline: none;
+  }
+
+  .recent-task-list {
+    display: grid;
+  }
+
+  .recent-task {
+    display: grid;
+    grid-template-columns: minmax(180px, 1.15fr) minmax(130px, 0.75fr) minmax(160px, 1fr) auto;
+    align-items: center;
+    gap: 18px;
+    padding: 17px 22px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .recent-task:last-child {
+    border-bottom: 0;
+  }
+
+  .recent-task:hover {
+    background: #FAFCFD;
+  }
+
+  .recent-task__course strong,
+  .recent-task__course small {
+    display: block;
+  }
+
+  .recent-task__course strong {
+    margin-bottom: 4px;
+    font-size: 13px;
+  }
+
+  .recent-task__course small,
+  .recent-task__meta {
+    color: var(--muted);
+    font-size: 10px;
+  }
+
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: fit-content;
+    padding: 5px 9px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 650;
+  }
+
+  .status-pill::before {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    content: "";
+  }
+
+  .recent-progress {
+    display: grid;
+    gap: 7px;
+  }
+
+  .recent-progress__labels {
+    display: flex;
+    justify-content: space-between;
+    color: var(--muted);
+    font-size: 9px;
+  }
+
+  .recent-progress__track {
+    height: 6px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: var(--background);
+  }
+
+  .recent-progress__value {
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, var(--teal), #41B3A3);
+  }
+
+  .recent-task__link {
+    color: var(--teal);
+    font-size: 10px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .dashboard-empty {
+    padding: 38px 22px;
+    color: var(--muted);
+    text-align: center;
+  }
+
+  .dashboard-empty strong {
+    display: block;
+    margin-bottom: 6px;
+    color: var(--ink);
+    font-size: 13px;
+  }
+
+  [data-task-state][hidden] {
+    display: none;
+  }
+
+  @media (max-width: 1080px) {
+    .metric-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 760px) {
+    .dashboard-intro {
+      align-items: flex-start;
+      flex-direction: column;
+    }
+
+    .recent-task {
+      grid-template-columns: 1fr auto;
+    }
+
+    .recent-task__meta,
+    .recent-progress {
+      grid-column: 1 / -1;
+    }
+  }
+
+  @media (max-width: 520px) {
+    .metric-grid {
+      grid-template-columns: 1fr;
+    }
+
+    .dashboard-panel__head {
+      align-items: flex-start;
+      flex-direction: column;
+    }
+  }
+</style>
+
+{% set state_labels = {
+  "open": "进行中",
+  "scheduled": "待开始",
+  "closed": "已结束",
+  "cancelled": "已取消"
+} %}
+{% set state_classes = {
+  "open": "status-success",
+  "scheduled": "status-pending",
+  "closed": "status-excused",
+  "cancelled": "status-danger"
+} %}
+
+<div class="dashboard-page">
+  <section class="dashboard-intro">
+    <div>
+      <span class="eyebrow">近 7 天教学概览</span>
+      <h2>课堂出勤，一眼掌握</h2>
+      <p>汇总最近七天任务，并优先呈现异常识别与注册缺口。</p>
+    </div>
+    <div class="dashboard-intro__actions">
+      <a class="button button--primary" href="/admin/tasks/new">新建任务</a>
+      <span class="dashboard-period">近 7 天统计</span>
+    </div>
+  </section>
+
+  <section class="metric-grid" id="dashboard-metrics" aria-label="近 7 天考勤指标">
+    <a class="metric-card" data-metric="task_count" data-tone="teal" href="#recent-tasks">
+      <span class="metric-card__label"><span aria-hidden="true">任</span>近 7 天任务</span>
+      <strong>{{ metrics.task_count }}</strong>
+      <small>按任务开始时间统计</small>
+    </a>
+    <a class="metric-card" data-metric="student_count" data-tone="blue" href="#recent-tasks">
+      <span class="metric-card__label"><span aria-hidden="true">生</span>覆盖学生</span>
+      <strong>{{ metrics.student_count }}</strong>
+      <small>跨任务去重后的学生数</small>
+    </a>
+    <a class="metric-card" data-metric="recognition_failed" data-tone="amber" href="#recent-tasks">
+      <span class="metric-card__label"><span aria-hidden="true">辨</span>识别失败</span>
+      <strong>{{ metrics.recognition_failed }}</strong>
+      <small>建议优先复核的考勤结果</small>
+    </a>
+    <a class="metric-card" data-metric="unregistered" data-tone="red" href="#recent-tasks">
+      <span class="metric-card__label"><span aria-hidden="true">缺</span>未注册/未同意</span>
+      <strong>{{ metrics.unregistered }}</strong>
+      <small>含模板不可用状态</small>
+    </a>
+  </section>
+
+  <section class="dashboard-panel" id="recent-tasks" aria-labelledby="recent-tasks-title">
+    <header class="dashboard-panel__head">
+      <div>
+        <h3 id="recent-tasks-title">最近任务</h3>
+        <p>按开始时间倒序展示最近六场课堂考勤。</p>
+      </div>
+      <div class="filter-tabs" aria-label="筛选最近任务状态">
+        <button class="filter-tab" type="button" data-filter="all" aria-pressed="true">全部</button>
+        <button class="filter-tab" type="button" data-filter="scheduled" aria-pressed="false">待开始</button>
+        <button class="filter-tab" type="button" data-filter="open" aria-pressed="false">进行中</button>
+        <button class="filter-tab" type="button" data-filter="closed" aria-pressed="false">已结束</button>
+        <button class="filter-tab" type="button" data-filter="cancelled" aria-pressed="false">已取消</button>
+      </div>
+    </header>
+
+    <div class="recent-task-list">
+      {% for item in recent %}
+        {% set present_count = item.rows|selectattr("status", "equalto", "present")|list|length %}
+        {% set total_count = item.rows|length %}
+        {% set attendance_rate = (present_count * 100 / total_count)|round|int if total_count else 0 %}
+        <a
+          class="recent-task"
+          data-task-state="{{ item.state }}"
+          href="{{ url_for('web.task_detail_page', task_id=item.task.id) }}"
+        >
+          <span class="recent-task__course">
+            <strong>{{ item.task.course_name }}</strong>
+            <small>{{ item.task.class_group.name if item.task.class_group else "班级" }}</small>
+          </span>
+          <span class="recent-task__meta">
+            {{ display_time(item.task.start_at)[5:] }}
+          </span>
+          <span class="recent-progress" aria-label="出勤率 {{ attendance_rate }}%">
+            <span class="recent-progress__labels">
+              <span>已到 {{ present_count }} / {{ total_count }}</span>
+              <span>{{ attendance_rate }}%</span>
+            </span>
+            <span class="recent-progress__track">
+              <span class="recent-progress__value" style="width: {{ attendance_rate }}%"></span>
+            </span>
+          </span>
+          <span class="status-pill {{ state_classes[item.state] }}">{{ state_labels[item.state] }}</span>
+        </a>
+      {% else %}
+        <div class="dashboard-empty">
+          <strong>还没有考勤任务</strong>
+          <span>创建课程任务后，这里会显示最近的出勤趋势。</span>
+        </div>
+      {% endfor %}
+      <div class="dashboard-empty" id="recent-tasks-filter-empty" hidden>
+        <strong>当前筛选下没有任务</strong>
+        <span>切换状态筛选查看其他考勤记录。</span>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script type="module" src="{{ url_for('static', filename='admin/dashboard.js') }}"></script>
+{% endblock %}

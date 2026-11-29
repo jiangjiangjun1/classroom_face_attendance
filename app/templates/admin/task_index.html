@@ -1,0 +1,198 @@
+{% extends "admin/base.html" %}
+
+{% block title %}考勤任务{% endblock %}
+{% block page_title %}考勤任务{% endblock %}
+
+{% block content %}
+{% set state_labels = {
+  "scheduled": "待开始",
+  "open": "进行中",
+  "closed": "已结束",
+  "cancelled": "已取消"
+} %}
+<style>
+  .task-index-page {
+    display: grid;
+    gap: 20px;
+  }
+
+  .task-index-hero {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 20px;
+  }
+
+  .task-index-hero h2 {
+    margin: 7px 0;
+    font-size: 25px;
+    line-height: 1.2;
+  }
+
+  .task-index-hero p {
+    margin: 0;
+    color: var(--muted);
+    line-height: 1.7;
+  }
+
+  .task-index-card {
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background: var(--paper);
+    box-shadow: 0 10px 32px rgba(18, 41, 67, 0.07);
+  }
+
+  .task-index-table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  .task-index-table th,
+  .task-index-table td {
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    vertical-align: middle;
+  }
+
+  .task-index-table th {
+    color: var(--muted);
+    background: #FAFCFD;
+    font-size: 10px;
+    font-weight: 650;
+  }
+
+  .task-index-table td {
+    font-size: 11px;
+  }
+
+  .task-index-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .task-index-table tbody tr:hover {
+    background: #FAFCFD;
+  }
+
+  .task-index-course strong,
+  .task-index-course small {
+    display: block;
+  }
+
+  .task-index-course strong {
+    margin-bottom: 4px;
+    font-size: 12px;
+  }
+
+  .task-index-course small,
+  .task-index-muted {
+    color: var(--muted);
+    font-size: 10px;
+  }
+
+  .task-index-status {
+    display: inline-flex;
+    padding: 5px 9px;
+    border-radius: 999px;
+    color: var(--teal);
+    background: var(--teal-soft);
+    font-size: 10px;
+    font-weight: 650;
+  }
+
+  .task-index-status[data-state="scheduled"] {
+    color: var(--amber);
+    background: #FFFAEB;
+  }
+
+  .task-index-status[data-state="closed"],
+  .task-index-status[data-state="cancelled"] {
+    color: var(--muted);
+    background: var(--background);
+  }
+
+  .task-index-empty {
+    padding: 42px 22px;
+    color: var(--muted);
+    text-align: center;
+  }
+
+  .task-index-empty strong {
+    display: block;
+    margin-bottom: 6px;
+    color: var(--ink);
+    font-size: 13px;
+  }
+
+  @media (max-width: 760px) {
+    .task-index-hero {
+      align-items: flex-start;
+      flex-direction: column;
+    }
+
+    .task-index-table th:nth-child(2),
+    .task-index-table td:nth-child(2) {
+      display: none;
+    }
+  }
+</style>
+
+<div class="task-index-page" id="task-index">
+  <section class="task-index-hero">
+    <div>
+      <span class="eyebrow">完整任务记录</span>
+      <h2>课堂考勤任务</h2>
+      <p>查看本人创建的全部任务，进入详情后可更正、导出或处理任务生命周期。</p>
+    </div>
+    <a class="button button--primary" href="/admin/tasks/new">新建任务</a>
+  </section>
+
+  <section class="task-index-card" aria-label="全部考勤任务">
+    {% if task_items %}
+      <div class="table-scroll">
+        <table class="task-index-table">
+          <thead>
+            <tr>
+              <th scope="col">任务</th>
+              <th scope="col">班级</th>
+              <th scope="col">开始时间</th>
+              <th scope="col">结束时间</th>
+              <th scope="col">状态</th>
+              <th scope="col">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in task_items %}
+              <tr>
+                <td class="task-index-course">
+                  <strong>{{ item.task.course_name }}</strong>
+                  <small>{{ item.task.public_id }}</small>
+                </td>
+                <td>{{ item.task.class_group.name }}</td>
+                <td>{{ display_time(item.task.start_at) }}</td>
+                <td>{{ display_time(item.task.end_at) }}</td>
+                <td>
+                  <span class="task-index-status" data-state="{{ item.state }}">
+                    {{ state_labels[item.state] }}
+                  </span>
+                </td>
+                <td>
+                  <a class="button button--secondary button--small" href="/admin/tasks/{{ item.task.id }}">
+                    查看详情
+                  </a>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="task-index-empty">
+        <strong>还没有考勤任务</strong>
+        <span>新建任务后，可从任务详情查看完整名单结果。</span>
+      </div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}
