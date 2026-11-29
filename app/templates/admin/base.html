@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>{% block title %}任务总览{% endblock %} · 课堂考勤</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='admin/app.css') }}">
+  <script type="module" src="{{ url_for('static', filename='admin/app.js') }}"></script>
+</head>
+<body class="{% block body_class %}app-body{% endblock %}">
+  {% block body %}
+  <div class="app-shell" data-page="{{ active_page|default('dashboard') }}">
+    <aside class="sidebar" aria-label="教师端主导航">
+      <a class="brand" href="/admin" aria-label="课堂考勤首页">
+        <span class="brand__mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" role="presentation">
+            <path d="M4 5.5 12 2l8 3.5v5.8c0 4.8-3.2 8.6-8 10.7-4.8-2.1-8-5.9-8-10.7V5.5Z"/>
+            <path d="m8 12 2.6 2.6L16.5 8.7"/>
+          </svg>
+        </span>
+        <span>
+          <strong>课堂考勤</strong>
+          <small>教师管理端</small>
+        </span>
+      </a>
+
+      <nav class="primary-nav" aria-label="主要功能">
+        <a class="nav-link{% if active_page == 'dashboard' %} is-active{% endif %}" href="/admin">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 4h6v7H4zM14 4h6v4h-6zM14 12h6v8h-6zM4 15h6v5H4z"/>
+          </svg>
+          <span>任务总览</span>
+        </a>
+        <a class="nav-link{% if active_page == 'classes' %} is-active{% endif %}" href="/admin/classes">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M5 6.5A2.5 2.5 0 0 1 7.5 4H20v16H7.5A2.5 2.5 0 0 1 5 17.5zM5 6.5v11M9 8h7M9 12h7"/>
+          </svg>
+          <span>班级名单</span>
+        </a>
+        <a class="nav-link{% if active_page == 'tasks' %} is-active{% endif %}" href="/admin/tasks">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 3v3M18 3v3M4 8h16M5 5h14a1 1 0 0 1 1 1v14H4V6a1 1 0 0 1 1-1Z"/>
+            <path d="m8 14 2.2 2.2L16 11"/>
+          </svg>
+          <span>考勤任务</span>
+        </a>
+        <a class="nav-link{% if active_page == 'audit' %} is-active{% endif %}" href="/admin/audit">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M9 4h6l1 2h3v15H5V6h3zM8 10h8M8 14h8M8 18h5"/>
+          </svg>
+          <span>审计日志</span>
+        </a>
+      </nav>
+
+      <div class="sidebar__footer">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span>教师安全会话</span>
+      </div>
+    </aside>
+
+    <div class="app-main">
+      <header class="topbar">
+        <div class="topbar__heading">
+          <span class="eyebrow">教学管理</span>
+          <h1>{% block page_title %}任务总览{% endblock %}</h1>
+        </div>
+        <div class="teacher-account">
+          <span class="avatar" aria-hidden="true">
+            {{ current_teacher.username[:1]|upper if current_teacher else "师" }}
+          </span>
+          <span>
+            <small>当前教师</small>
+            <strong>{{ current_teacher.username if current_teacher else "教师" }}</strong>
+          </span>
+        </div>
+      </header>
+
+      <main id="main-content" class="content">
+        <div id="error-region" class="alert alert--error" role="alert" aria-live="assertive" hidden>
+          <div>
+            <strong data-error-message>请求未完成</strong>
+            <p id="error-request-id" hidden></p>
+          </div>
+          <button class="icon-button" type="button" data-dismiss-error aria-label="关闭提示">×</button>
+        </div>
+
+        {% block content %}
+        <section class="page-intro">
+          <div>
+            <span class="eyebrow">工作台</span>
+            <h2>任务总览</h2>
+            <p>查看课堂考勤任务与待处理事项。</p>
+          </div>
+        </section>
+        <section class="dashboard-placeholder" id="dashboard-root" aria-label="任务总览内容">
+          <div class="placeholder-mark" aria-hidden="true"></div>
+          <div>
+            <strong>应用外壳已就绪</strong>
+            <p>任务指标和最近考勤记录将在此区域加载。</p>
+          </div>
+        </section>
+        {% endblock %}
+      </main>
+    </div>
+  </div>
+  {% endblock %}
+</body>
+</html>
