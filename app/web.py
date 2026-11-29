@@ -78,8 +78,11 @@ def _dashboard_snapshot(teacher_id: int) -> dict:
         .scalars()
         .all()
     )
-    week_start = utcnow() - timedelta(days=7)
-    week_tasks = [task for task in tasks if task.start_at >= week_start]
+    now = utcnow()
+    week_start = now - timedelta(days=7)
+    week_tasks = [
+        task for task in tasks if week_start <= task.start_at <= now
+    ]
     week_rows = {task.id: attendance_rows(task.id) for task in week_tasks}
     recent = tasks[:6]
     recent_rows = {
@@ -106,7 +109,7 @@ def _dashboard_snapshot(teacher_id: int) -> dict:
         "recent": [
             {
                 "task": task,
-                "state": task_state(task, utcnow()),
+                "state": task_state(task, now),
                 "rows": recent_rows[task.id],
             }
             for task in recent
@@ -157,6 +160,13 @@ def dashboard():
         active_page="dashboard",
         **_dashboard_snapshot(g.teacher.id),
     )
+
+
+@bp.get("/tasks", strict_slashes=False)
+@web_login_required
+def tasks_index():
+    dashboard_path = url_for("web.dashboard").rstrip("/") or "/"
+    return redirect(dashboard_path)
 
 
 @bp.get("/classes")

@@ -1061,6 +1061,10 @@ def adjust_attendance(
         raise AttendanceOperationError(10001, "目标考勤状态无效", 400)
     if not normalized_reason:
         raise AttendanceOperationError(10001, "调整原因不能为空", 400)
+    if len(normalized_reason) > 120:
+        raise AttendanceOperationError(
+            10001, "调整原因不能超过 120 个字符", 400
+        )
 
     task = db.session.get(AttendanceTask, task_id)
     if task is None or task.teacher_id != teacher_id:

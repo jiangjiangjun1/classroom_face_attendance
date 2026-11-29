@@ -18,6 +18,27 @@ def test_task_new_page_contains_required_fields(logged_in_client):
     assert "/static/admin/tasks.js" in body
 
 
+def test_tasks_root_redirects_to_dashboard(logged_in_client):
+    response = logged_in_client.get("/admin/tasks")
+
+    assert response.status_code == 302
+    assert response.headers["Location"] == "/admin"
+
+
+def test_dashboard_links_to_task_detail_and_task_creation(
+    app, logged_in_client
+):
+    class_id = create_class(app, class_code="WEB-DASH-TASK-LINK")
+    task_id, _ = create_task(app, class_id=class_id)
+
+    response = logged_in_client.get("/admin")
+    body = response.get_data(as_text=True)
+
+    assert response.status_code == 200
+    assert f'href="/admin/tasks/{task_id}"' in body
+    assert 'href="/admin/tasks/new"' in body
+
+
 def test_task_detail_and_correction_dialog_render(app, logged_in_client):
     class_id = create_class(app, class_code="WEB-DETAIL")
     task_id, public_id = create_task(app, class_id=class_id)
@@ -47,7 +68,12 @@ def test_qr_route_returns_svg_for_owned_task(app, logged_in_client):
 
 @pytest.mark.parametrize(
     "path",
-    ["/admin/tasks/new", "/admin/tasks/1", "/admin/tasks/1/qrcode"],
+    [
+        "/admin/tasks",
+        "/admin/tasks/new",
+        "/admin/tasks/1",
+        "/admin/tasks/1/qrcode",
+    ],
 )
 def test_task_pages_redirect_anonymous_users(client, path):
     response = client.get(path)
@@ -124,3 +150,22 @@ def test_task_detail_exposes_only_supported_correction_statuses(
     assert 'id="lifecycle-dialog"' in body
     assert "结束任务" in body
     assert "取消任务" in body
+
+
+def test_correction_success_message_requires_result_reload(client):
+    response = client.get("/static/admin/tasks.js")
+    body = response.get_data(as_text=True)
+    correction_handler = body.split(
+        "correctionForm?.addEventListener", maxsplit=1
+    )[1].split("function openLifecycleDialog", maxsplit=1)[0]
+
+    assert response.status_code == 200
+    assert "const reloaded = await loadResults();" in correction_handler
+    assert "if (reloaded) {" in correction_handler
+    assert (
+        correction_handler.index("if (reloaded) {")
+        < correction_handler.index("setActionMessage")
+    )
+    assert "await loadResults();\n      setActionMessage" not in (
+        correction_handler
+    )

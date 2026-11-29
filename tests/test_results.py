@@ -460,3 +460,39 @@ def test_adjustment_validates_target_reason_and_roster(
             assert getattr(exc, "code", None) == 10004
         else:
             raise AssertionError("adjust_attendance accepted a non-roster student")
+
+
+def test_adjustment_enforces_120_character_reason_limit(
+    app, logged_in_client
+):
+    configure_attendance_services(app)
+    class_id = create_class(app, class_code="ADJUST-REASON-LIMIT")
+    student_id = create_student(
+        app,
+        class_id=class_id,
+        student_no="ADJUST-REASON-LIMIT",
+        name="原因长度学生",
+    )
+    task_id, _ = create_task(app, class_id=class_id)
+    url = f"/api/v1/tasks/{task_id}/students/{student_id}/adjust"
+
+    too_long = logged_in_client.post(
+        url,
+        json={"target_status": "present", "reason": "x" * 121},
+        headers=logged_in_client.csrf_headers,
+    )
+    at_limit = logged_in_client.post(
+        url,
+        json={"target_status": "present", "reason": "y" * 120},
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert too_long.status_code == 400
+    assert too_long.get_json()["code"] == 10001
+    assert at_limit.status_code == 200
+    with app.app_context():
+        adjustments = db.session.execute(
+            db.select(ManualAdjustment).filter_by(task_id=task_id)
+        ).scalars().all()
+        assert len(adjustments) == 1
+        assert len(adjustments[0].reason) == 120

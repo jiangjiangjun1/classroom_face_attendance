@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
+import subprocess
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
@@ -16,6 +19,79 @@ from app.models import (
     utcnow,
 )
 from tests.attendance_helpers import create_class, create_student
+
+
+def _run_classes_module(script: str) -> dict:
+    module_url = (
+        Path(__file__).resolve().parents[1]
+        / "app/static/admin/classes.js"
+    ).as_uri()
+    harness = f"""
+class FakeNode {{
+  constructor() {{
+    this.children = [];
+    this.dataset = {{}};
+    this.hidden = false;
+    this.textContent = "";
+    this.value = "";
+    this.classList = {{ toggle() {{}}, add() {{}}, remove() {{}} }};
+  }}
+  append(...children) {{
+    this.children.push(...children);
+  }}
+  replaceChildren(...children) {{
+    this.children = [...children];
+  }}
+  addEventListener() {{}}
+  setAttribute() {{}}
+  removeAttribute() {{}}
+  focus() {{}}
+  querySelector() {{
+    return null;
+  }}
+}}
+const elements = new Map();
+const element = (selector) => {{
+  if (!elements.has(selector)) {{
+    elements.set(selector, new FakeNode());
+  }}
+  return elements.get(selector);
+}};
+globalThis.document = {{
+  querySelector(selector) {{
+    if (selector === "#classes-page" || selector === "#roster-import-page") {{
+      return null;
+    }}
+    return element(selector);
+  }},
+  querySelectorAll() {{
+    return [];
+  }},
+  createElement() {{
+    return new FakeNode();
+  }},
+  getElementById() {{
+    return null;
+  }},
+}};
+const classesModule = await import({json.dumps(module_url)});
+{script}
+"""
+    result = subprocess.run(
+        [
+            "node",
+            "--experimental-default-type=module",
+            "--input-type=module",
+            "-e",
+            harness,
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
 
 
 def _teacher_id(app) -> int:
@@ -70,7 +146,7 @@ def _grant_consent_and_template(app, *, student_id: int) -> None:
         db.session.commit()
 
 
-def _dashboard_fixture(app) -> tuple[int, int, int, int, int, int]:
+def _dashboard_fixture(app) -> tuple[int, int, int, int, int, int, int]:
     teacher_id = _teacher_id(app)
     now = utcnow()
     alpha_id = create_class(app, class_code="WEB-DASH-A", name="一班")
@@ -112,6 +188,13 @@ def _dashboard_fixture(app) -> tuple[int, int, int, int, int, int]:
         teacher_id=teacher_id,
         course_name="数据库",
         start_at=now - timedelta(hours=1),
+    )
+    future_task = _create_task(
+        app,
+        class_id=alpha_id,
+        teacher_id=teacher_id,
+        course_name="未来课程",
+        start_at=now + timedelta(hours=2),
     )
     old_task = _create_task(
         app,
@@ -176,11 +259,23 @@ def _dashboard_fixture(app) -> tuple[int, int, int, int, int, int]:
                 model_version=str(app.config["FACE_MODEL_VERSION"]),
             )
         )
+        db.session.add(
+            AttendanceRecord(
+                task_id=future_task.id,
+                student_id=alpha_one,
+                status="recognition_failed",
+                source="face",
+                checked_at=utcnow(),
+                similarity=0.42,
+                model_version=str(app.config["FACE_MODEL_VERSION"]),
+            )
+        )
         db.session.commit()
     return (
         teacher_id,
         alpha_task.id,
         beta_task.id,
+        future_task.id,
         old_task.id,
         other_task.id,
         alpha_three,
@@ -198,9 +293,16 @@ def test_dashboard_renders_metrics_and_task_root(logged_in_client):
     assert "/static/admin/dashboard.js" in body
 
 
-def test_dashboard_snapshot_uses_attendance_rows_and_teacher_scope(app):
+def test_dashboard_snapshot_excludes_future_tasks_from_seven_day_metrics(app):
     teacher_id, *task_ids = _dashboard_fixture(app)
-    alpha_task_id, beta_task_id, old_task_id, other_task_id, _ = task_ids
+    (
+        alpha_task_id,
+        beta_task_id,
+        future_task_id,
+        old_task_id,
+        other_task_id,
+        _,
+    ) = task_ids
 
     with app.app_context():
         snapshot = web._dashboard_snapshot(teacher_id)
@@ -212,6 +314,7 @@ def test_dashboard_snapshot_uses_attendance_rows_and_teacher_scope(app):
         "unregistered": 2,
     }
     assert [item["task"].id for item in snapshot["recent"]] == [
+        future_task_id,
         beta_task_id,
         alpha_task_id,
         old_task_id,
@@ -237,6 +340,19 @@ def test_dashboard_page_renders_teacher_owned_recent_tasks(
     assert 'data-metric="student_count"' in body
     assert 'data-metric="recognition_failed"' in body
     assert 'data-metric="unregistered"' in body
+
+
+def test_dashboard_page_exposes_scheduled_task_filter(
+    app, logged_in_client
+):
+    _dashboard_fixture(app)
+
+    response = logged_in_client.get("/admin")
+    body = response.get_data(as_text=True)
+
+    assert response.status_code == 200
+    assert 'data-filter="scheduled"' in body
+    assert ">待开始</button>" in body
 
 
 def test_classes_page_contains_roster_and_t04_regions(logged_in_client):
@@ -307,6 +423,83 @@ def test_classes_module_uses_existing_roster_and_t04_apis(client):
     assert "new FormData(form)" in body
     assert "window.confirm" in body
     assert "reason" in body
+
+
+def test_classes_module_uses_active_template_count_for_roster_status():
+    result = _run_classes_module(
+        """
+classesModule.renderRoster([
+  {
+    student_id: 7,
+    student_no: "ROSTER-7",
+    name: "活跃模板学生",
+    bound: true,
+    consent_granted: true,
+    template_status: "inactive",
+    active_template_count: 1,
+  },
+]);
+const row = elements.get("#roster-body").children[0];
+const status = row.children[3].children[0];
+console.log(JSON.stringify({
+  text: status.textContent,
+  className: status.className,
+}));
+"""
+    )
+
+    assert result == {
+        "text": "可用 · 1",
+        "className": "state-chip state-chip--ok",
+    }
+
+
+def test_t04_drawer_renders_current_teacher_class_memberships():
+    result = _run_classes_module(
+        """
+classesModule.renderDrawer({
+  student_id: 7,
+  student_no: "DETAIL-7",
+  name: "多班学生",
+  classes: [
+    { id: 1, class_code: "ALPHA", name: "Alpha" },
+    { id: 2, class_code: "BETA", name: "Beta" },
+  ],
+  binding: { bound: true },
+  consent: { granted: true },
+  templates: [],
+  timeline: [],
+});
+const summary = elements
+  .get("#t04-summary")
+  .children.map((item) => [
+    item.children[0].textContent,
+    item.children[1].textContent,
+  ]);
+console.log(JSON.stringify(Object.fromEntries(summary)));
+"""
+    )
+
+    assert result["所属班级"] == "Alpha、Beta"
+
+
+def test_placeholder_class_shows_selection_prompt_in_empty_roster():
+    result = _run_classes_module(
+        """
+await classesModule.loadRoster(null);
+console.log(JSON.stringify({
+  title: elements.get("#roster-empty-title").textContent,
+  copy: elements.get("#roster-empty-copy").textContent,
+  hidden: elements.get("#roster-empty").hidden,
+}));
+"""
+    )
+
+    assert result == {
+        "title": "请选择班级",
+        "copy": "选择班级后查看学生名单和身份状态。",
+        "hidden": False,
+    }
 
 
 def test_dashboard_module_filters_metrics_and_updates_recent_links(client):

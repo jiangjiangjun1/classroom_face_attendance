@@ -327,7 +327,19 @@ def student_detail(
     audits = (
         db.session.execute(
             db.select(AuditLog)
-            .filter(or_(*audit_resources))
+            .filter(
+                or_(*audit_resources),
+                or_(
+                    and_(
+                        AuditLog.actor_type == "student",
+                        AuditLog.actor_id == str(student.id),
+                    ),
+                    and_(
+                        AuditLog.actor_type == "teacher",
+                        AuditLog.actor_id == str(teacher_id),
+                    ),
+                ),
+            )
             .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
             .limit(50)
         )

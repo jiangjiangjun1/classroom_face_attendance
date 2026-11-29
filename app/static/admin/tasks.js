@@ -492,7 +492,7 @@ function initializeTaskDetailPage() {
         `${TASKS_API}/${taskId}/attendance`,
       );
       if (requestId !== state.request) {
-        return;
+        return false;
       }
       state.rows = data.rows || [];
       state.summary = data.summary || {};
@@ -503,15 +503,17 @@ function initializeTaskDetailPage() {
       }
       renderSummary();
       renderRows();
+      return true;
     } catch (error) {
       if (requestId !== state.request) {
-        return;
+        return false;
       }
       state.rows = [];
       state.summary = {};
       renderSummary();
       setResultError(error.message);
       showGlobalError(error.message, error.requestId);
+      return false;
     } finally {
       if (requestId === state.request && loading) {
         loading.hidden = true;
@@ -587,8 +589,10 @@ function initializeTaskDetailPage() {
         },
       );
       closeDialog("correction-dialog");
-      await loadResults();
-      setActionMessage(`${row.name} 的考勤状态已更正。`, true);
+      const reloaded = await loadResults();
+      if (reloaded) {
+        setActionMessage(`${row.name} 的考勤状态已更正。`, true);
+      }
     } catch (error) {
       setInlineMessage(correctionError, error.message);
       showGlobalError(error.message, error.requestId);

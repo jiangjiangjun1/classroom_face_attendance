@@ -376,6 +376,97 @@ def test_student_detail_lists_only_current_teacher_active_classes(
     ]
 
 
+def test_student_detail_timeline_excludes_other_teacher_events(
+    app, logged_in_client
+):
+    class_id = create_class(app, class_code="DETAIL-AUDIT-SCOPE", name="当前班级")
+    student_id = create_student(
+        app,
+        class_id=class_id,
+        student_no="DETAIL-AUDIT-SCOPE-1",
+        name="共享学生",
+    )
+    template_id = _add_template(app, student_id, status="active")
+    with app.app_context():
+        current_teacher_id = db.session.get(ClassGroup, class_id).teacher_id
+        other_teacher = Teacher(
+            username="detail-audit-other", password_hash="not-used"
+        )
+        db.session.add(other_teacher)
+        db.session.flush()
+        other_class = ClassGroup(
+            class_code="DETAIL-AUDIT-OTHER-CLASS",
+            name="其他教师班级",
+            teacher_id=other_teacher.id,
+        )
+        db.session.add(other_class)
+        db.session.flush()
+        db.session.add(ClassStudent(class_id=other_class.id, student_id=student_id))
+        db.session.add_all(
+            [
+                AuditLog(
+                    event_type="student.unbound_by_other_teacher",
+                    actor_type="teacher",
+                    actor_id=str(other_teacher.id),
+                    resource_type="student",
+                    resource_id=str(student_id),
+                    result="success",
+                    created_at=_timestamp(10),
+                ),
+                AuditLog(
+                    event_type="privacy.consent_granted",
+                    actor_type="student",
+                    actor_id=str(student_id),
+                    resource_type="student",
+                    resource_id=str(student_id),
+                    result="success",
+                    created_at=_timestamp(11),
+                ),
+                AuditLog(
+                    event_type="student.updated_by_current_teacher",
+                    actor_type="teacher",
+                    actor_id=str(current_teacher_id),
+                    resource_type="student",
+                    resource_id=str(student_id),
+                    result="success",
+                    created_at=_timestamp(12),
+                ),
+                AuditLog(
+                    event_type="faces.template_activated_by_other_teacher",
+                    actor_type="teacher",
+                    actor_id=str(other_teacher.id),
+                    resource_type="face_template",
+                    resource_id=str(template_id),
+                    result="success",
+                    created_at=_timestamp(13),
+                ),
+                AuditLog(
+                    event_type="faces.template_activated_by_current_teacher",
+                    actor_type="teacher",
+                    actor_id=str(current_teacher_id),
+                    resource_type="face_template",
+                    resource_id=str(template_id),
+                    result="success",
+                    created_at=_timestamp(14),
+                ),
+            ]
+        )
+        db.session.commit()
+
+    response = logged_in_client.get(
+        f"/api/v1/classes/{class_id}/students/{student_id}"
+    )
+
+    assert response.status_code == 200
+    assert [
+        item["event_type"] for item in response.get_json()["data"]["timeline"]
+    ] == [
+        "faces.template_activated_by_current_teacher",
+        "student.updated_by_current_teacher",
+        "privacy.consent_granted",
+    ]
+
+
 def test_student_detail_ignores_revoked_consent(app, logged_in_client):
     class_id = create_class(app, class_code="DETAIL-CONSENT")
     student_id = create_student(

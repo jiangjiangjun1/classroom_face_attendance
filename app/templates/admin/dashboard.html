@@ -28,6 +28,12 @@
     color: var(--muted);
   }
 
+  .dashboard-intro__actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
   .dashboard-period {
     display: inline-flex;
     align-items: center;
@@ -355,7 +361,10 @@
       <h2>课堂出勤，一眼掌握</h2>
       <p>汇总最近七天任务，并优先呈现异常识别与注册缺口。</p>
     </div>
-    <span class="dashboard-period">近 7 天统计</span>
+    <div class="dashboard-intro__actions">
+      <a class="button button--primary" href="/admin/tasks/new">新建任务</a>
+      <span class="dashboard-period">近 7 天统计</span>
+    </div>
   </section>
 
   <section class="metric-grid" id="dashboard-metrics" aria-label="本周考勤指标">
@@ -389,6 +398,7 @@
       </div>
       <div class="filter-tabs" aria-label="筛选最近任务状态">
         <button class="filter-tab" type="button" data-filter="all" aria-pressed="true">全部</button>
+        <button class="filter-tab" type="button" data-filter="scheduled" aria-pressed="false">待开始</button>
         <button class="filter-tab" type="button" data-filter="open" aria-pressed="false">进行中</button>
         <button class="filter-tab" type="button" data-filter="closed" aria-pressed="false">已结束</button>
         <button class="filter-tab" type="button" data-filter="cancelled" aria-pressed="false">已取消</button>
@@ -403,7 +413,7 @@
         <a
           class="recent-task"
           data-task-state="{{ item.state }}"
-          href="/admin/classes?class_id={{ item.task.class_id }}"
+          href="{{ url_for('web.task_detail_page', task_id=item.task.id) }}"
         >
           <span class="recent-task__course">
             <strong>{{ item.task.course_name }}</strong>

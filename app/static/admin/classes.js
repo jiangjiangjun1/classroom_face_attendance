@@ -20,6 +20,8 @@ const rosterBody = document.querySelector("#roster-body");
 const rosterTable = document.querySelector("#roster-table");
 const rosterLoading = document.querySelector("#roster-loading");
 const rosterEmpty = document.querySelector("#roster-empty");
+const rosterEmptyTitle = document.querySelector("#roster-empty-title");
+const rosterEmptyCopy = document.querySelector("#roster-empty-copy");
 const rosterError = document.querySelector("#roster-error");
 const rosterCount = document.querySelector("#roster-count");
 const classesLoading = document.querySelector("#class-loading");
@@ -84,6 +86,19 @@ function setRosterError(message = "") {
     label.textContent = message || "请稍后重试。";
   }
   rosterError.hidden = !message;
+}
+
+function setRosterEmptyState(hasClass) {
+  if (rosterEmptyTitle) {
+    rosterEmptyTitle.textContent = hasClass
+      ? "当前班级还没有学生"
+      : "请选择班级";
+  }
+  if (rosterEmptyCopy) {
+    rosterEmptyCopy.textContent = hasClass
+      ? "可以逐位添加，或通过 Excel 一次导入。"
+      : "选择班级后查看学生名单和身份状态。";
+  }
 }
 
 function setDrawerMessage(message = "", success = false) {
@@ -218,7 +233,7 @@ async function loadClasses(requestedClassId = state.classId) {
   }
 }
 
-function renderRoster(rows) {
+export function renderRoster(rows) {
   state.roster = rows;
   if (!rosterBody) {
     return;
@@ -229,6 +244,9 @@ function renderRoster(rows) {
     rosterCount.textContent = `${rows.length} 名学生`;
   }
   if (rosterEmpty) {
+    if (rows.length === 0 && state.classId) {
+      setRosterEmptyState(true);
+    }
     rosterEmpty.hidden = rows.length > 0 || !state.classId;
   }
 
@@ -256,8 +274,7 @@ function renderRoster(rows) {
     );
 
     const template = document.createElement("td");
-    const templateActive =
-      student.template_status === "active" && student.active_template_count > 0;
+    const templateActive = student.active_template_count > 0;
     template.append(
       chip(
         templateActive
@@ -282,7 +299,7 @@ function renderRoster(rows) {
   });
 }
 
-async function loadRoster(classId = state.classId) {
+export async function loadRoster(classId = state.classId) {
   state.classId = classId ? Number(classId) : null;
   state.rosterRequest += 1;
   const requestId = state.rosterRequest;
@@ -302,6 +319,7 @@ async function loadRoster(classId = state.classId) {
       rosterLoading.hidden = true;
     }
     if (rosterEmpty) {
+      setRosterEmptyState(false);
       rosterEmpty.hidden = false;
     }
     if (rosterCount) {
@@ -336,7 +354,7 @@ async function loadRoster(classId = state.classId) {
   }
 }
 
-function renderDrawer(detail) {
+export function renderDrawer(detail) {
   state.detail = detail;
   if (drawerSubtitle) {
     drawerSubtitle.textContent = `${detail.name} · ${detail.student_no}`;
@@ -347,6 +365,12 @@ function renderDrawer(detail) {
       ["绑定状态", detail.binding.bound ? "已绑定" : "未绑定"],
       ["人脸授权", detail.consent.granted ? "已授权" : "未授权"],
       ["模板数量", `${detail.templates.length} 个`],
+      [
+        "所属班级",
+        detail.classes.length > 0
+          ? detail.classes.map((item) => item.name).join("、")
+          : "暂无",
+      ],
     ].forEach(([label, value]) => {
       const wrapper = document.createElement("div");
       const term = document.createElement("dt");
