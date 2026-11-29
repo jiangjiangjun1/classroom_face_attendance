@@ -86,3 +86,5 @@ Final integration minors (deferred): explicit CI expected-asset manifest instead
 of glob; exact Asia/Shanghai midnight can format as 24:00; recognition-failure
 test uses a production-impossible similarity shape. Scoped reviewer classified
 all as nonblocking.
+Remote CI Node compatibility fix: complete (commit 534b0fe; focused 38 passed,
+full suite 312 passed, scoped re-review Approved; no production code changed)
