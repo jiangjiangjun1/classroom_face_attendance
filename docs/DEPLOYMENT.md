@@ -1,5 +1,9 @@
 # Production Deployment
 
+This deployment supports the Flask teacher Web application under `/admin`, the
+student-facing `/api/v1` endpoints, server-generated task QR SVGs, and the
+existing Gunicorn/SQLite topology.
+
 ## Supported topology
 
 The reference Linux deployment uses one Gunicorn process with four threads and a
@@ -51,6 +55,50 @@ python -c 'import base64, secrets; print(base64.b64encode(secrets.token_bytes(32
 
 Keep the database and template key under separate access control. A database
 backup without the key must not be usable to recover face templates.
+
+## Teacher Web assets and runtime
+
+The teacher UI is server-rendered with Jinja and uses local static modules. There
+is no Node installation or frontend build stage in development, CI, or the
+container.
+
+| Asset group | Path |
+|---|---|
+| Page shell and pages | `app/templates/admin/` |
+| Shared styles | `app/static/admin/app.css` |
+| Shared API/CSRF module | `app/static/admin/app.js` |
+| Page modules | `dashboard.js`, `classes.js`, `tasks.js`, `audit.js` under `app/static/admin/` |
+
+Flask serves these through `/static/admin/...`. The production image must include
+the `app/templates` and `app/static` trees; they are application assets and do not
+contain secrets. Do not replace them with a CDN dependency.
+
+Teacher page responses are `Cache-Control: no-store`. Browser mutations use the
+teacher Session plus `X-CSRF-Token`. Reverse-proxy or WAF rules must preserve the
+cookie and CSRF header and must not cache authenticated `/admin` HTML responses.
+
+Implemented teacher pages:
+
+- `/admin/login`;
+- `/admin/change-password`;
+- `/admin`;
+- `/admin/tasks` (redirect to `/admin`);
+- `/admin/classes`;
+- `/admin/classes/import`;
+- `/admin/tasks/new`;
+- `/admin/tasks/<task_id>`;
+- `/admin/tasks/<task_id>/qrcode`;
+- `/admin/audit`.
+
+The T04 student detail drawer is available from `/admin/classes` and is
+implemented. T11 configurable privacy settings are a future requirement; this
+deployment does not provide retention configuration, deletion-deadline
+configuration, or T11 enforcement controls. Existing privacy deletion requests
+are visible on `/admin/audit`.
+
+Task QR images are generated on the server as SVG from the random task
+`public_id` and `/checkin/<public_id>` path. No external QR service or image
+storage is required.
 
 ## Fresh database bootstrap
 
@@ -110,6 +158,27 @@ sqlite3 instance/attendance.db \
   < migrations/2026-11-28_final_integration.sql
 ```
 
+Databases created before the teacher-Web task lifecycle need the explicit
+`closed_at` column. Check first because the migration is intentionally
+non-idempotent:
+
+```bash
+sqlite3 instance/attendance.db 'PRAGMA table_info(attendance_task);'
+```
+
+Only if `closed_at` is absent:
+
+```bash
+sqlite3 instance/attendance.db \
+  < migrations/2026-11-29_task_closed_at.sql
+```
+
+After all migrations, run the bootstrap teacher command if the initial teacher
+must be created or repaired, start the application against the database, and
+require `/api/v1/health` to report `data.status=healthy` and
+`data.checks.database.schema.status=ok`. Health detects missing current tables
+and columns and returns `503` when the schema is incomplete.
+
 Set `AUTO_CREATE_DB=false` in production. Startup schema creation is only for
 local development and must not substitute for release-controlled migrations.
 
@@ -126,8 +195,9 @@ docker compose up -d
 The image:
 
 - uses Python 3.12 Linux and Gunicorn;
-- includes application code, documentation, migrations, deployment scripts, and
-  model runtime dependencies;
+- includes application code, Jinja templates, local teacher static assets,
+  documentation, migrations, deployment scripts, and model runtime
+  dependencies;
 - receives secrets through the environment;
 - uses the named `attendance-data` volume for writable SQLite storage, populated
   from the image directory already owned by the unprivileged `app` user;
@@ -193,19 +263,46 @@ Monitor:
 - check-in duplicate/retry rate and request latency;
 - privacy deletion status and audit pipeline health.
 
+## Security controls
+
+- Keep `SECRET_KEY`, `ENROLLMENT_TOKEN_HASH_KEY`, and `TEMPLATE_AES_KEY`
+  independent and outside the repository.
+- Use HTTPS and `SESSION_COOKIE_SECURE=true`. Cookies are HttpOnly and
+  SameSite=Lax.
+- Keep the database and template key under separate access control.
+- Teacher mutations require the Session and CSRF token; student APIs use the
+  WeChat-backed student Session.
+- Enforce teacher task/class ownership and student roster scope on the server.
+  Hiding buttons is not an authorization boundary.
+- Do not return raw images, encrypted template fields, nonces, tags, feature
+  vectors, enrollment tokens, or credentials to teacher pages.
+- Use the request-ID middleware and safe request logging. Do not enable request
+  body, query-string, cookie, authorization-header, image, or embedding logging
+  in a reverse proxy.
+- Export user-controlled workbook text as plain text to prevent spreadsheet
+  formula injection.
+- Do not commit `.env`, databases, database WAL/SHM files, backups, photos,
+  templates, keys, model weights, virtual environments, `.codegraph`, `.cursor`,
+  `outputs`, or `tools`.
+
 ## CI
 
 `.github/workflows/backend-ci.yml` runs for every push and pull request on Ubuntu
-with Python 3.12. It installs `.[test]`, runs `python -m compileall -q app`, and
-runs the complete pytest suite. A separate deployment-smoke job builds the
-production image with `INSTALL_MODEL_DEPS=false`, bootstraps a fresh schema and
-teacher, starts Gunicorn, and asserts health plus teacher login.
+with Python 3.12. It installs `.[test]`, compiles the application, verifies the
+teacher shell/styles/script exist, and runs the complete pytest suite. The static
+teacher check intentionally requires no Node installation or frontend build
+chain. A separate deployment-smoke job builds the production image with
+`INSTALL_MODEL_DEPS=false`, bootstraps a fresh schema and teacher, starts
+Gunicorn, and asserts health plus teacher login.
 
 Before release, also run:
 
 ```bash
+.venv/bin/python -m pytest -q
+.venv/bin/python -m compileall -q app scripts
+.venv/bin/python -m pip check
 git diff --check
-git ls-files | rg -i '\.(db|sqlite|sqlite3|pem|key|pt|pth|jpg|jpeg|png|webp)$'
+git ls-files | rg -i '\.(db|db-wal|db-shm|sqlite|sqlite3|pem|key|pt|pth|jpg|jpeg|png|webp)$'
 ```
 
 The final command should return no production secret, database, photo, or model

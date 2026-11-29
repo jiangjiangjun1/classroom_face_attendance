@@ -29,6 +29,13 @@ jobs:
       - name: Compile application
         run: python -m compileall -q app
 
+      - name: Check teacher Web assets
+        run: |
+          python -m compileall -q app
+          test -f app/templates/admin/base.html
+          test -f app/static/admin/app.css
+          test -f app/static/admin/app.js
+
       - name: Run full test suite
         run: python -m pytest -q
 
