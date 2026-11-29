@@ -22,14 +22,14 @@ chain and serves local CSS and JavaScript modules without an external CDN.
 |---|---|---|
 | Login | `/admin/login` | Teacher login, lockout feedback, forced-password-change redirect. |
 | Change password | `/admin/change-password` | Mandatory initial-password rotation; 12-character minimum. |
-| Task overview | `/admin` | Current-week metrics and recent teacher-owned tasks. |
+| Task overview | `/admin` | Rolling seven-day metrics and recent teacher-owned tasks. |
 | Classes and roster | `/admin/classes` | Class selection, add/edit students, binding/template state, one-time enrollment tokens, and T04 student detail drawer. |
 | Roster import | `/admin/classes/import` | Two-column XLSX import with class selection and transactional validation. |
 | New task | `/admin/tasks/new` | Teacher-owned class selection, server-time task publication, and QR preview. |
-| Task detail | `/admin/tasks/<task_id>` | Complete roster results, status filters, corrections, end/cancel actions, and XLSX export. |
+| Task detail | `/admin/tasks/<task_id>` | Complete roster results, recognition evidence, status filters, corrections, end/cancel actions, and XLSX export. |
 | Task QR | `/admin/tasks/<task_id>/qrcode` | Server-generated SVG QR containing the public task ID and check-in path. |
 | Audit | `/admin/audit` | Teacher-scoped audit filters and visible privacy requests. |
-| Task index | `/admin/tasks` | Redirects to `/admin`. |
+| Task index | `/admin/tasks` | Complete teacher-owned task list with detail and new-task links. |
 
 Task detail and XLSX export use the task-time roster snapshot rule. Results
 include current active memberships plus memberships that became inactive after
@@ -41,7 +41,15 @@ T04 is implemented. The `/admin/classes` student detail drawer shows redacted
 binding, consent, template, model-version, class, and audit-timeline metadata and
 supports reason-required unbind, activate, deactivate, and re-enrollment actions.
 Teachers never receive raw images, encrypted blobs, nonces, tags, or feature
-vectors.
+vectors. Detail reads are sequenced so a stale response cannot replace a newer
+student, and destructive actions use the student identity currently rendered in
+the drawer. Teacher-facing timeline and token-expiry times render in
+`Asia/Shanghai`.
+
+At most three active templates are allowed for the current model version. Teacher
+activation rejects a fourth template with HTTP `409` without deleting or
+deactivating existing history. Re-enrollment replaces the prior active template
+set in one transaction and preserves superseded rows as non-active history.
 
 T11 privacy settings are a future requirement. The current milestone shows
 privacy deletion requests in `/admin/audit`, but it does not implement

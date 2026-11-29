@@ -357,7 +357,7 @@
 <div class="dashboard-page">
   <section class="dashboard-intro">
     <div>
-      <span class="eyebrow">本周教学概览</span>
+      <span class="eyebrow">近 7 天教学概览</span>
       <h2>课堂出勤，一眼掌握</h2>
       <p>汇总最近七天任务，并优先呈现异常识别与注册缺口。</p>
     </div>
@@ -367,9 +367,9 @@
     </div>
   </section>
 
-  <section class="metric-grid" id="dashboard-metrics" aria-label="本周考勤指标">
+  <section class="metric-grid" id="dashboard-metrics" aria-label="近 7 天考勤指标">
     <a class="metric-card" data-metric="task_count" data-tone="teal" href="#recent-tasks">
-      <span class="metric-card__label"><span aria-hidden="true">任</span>本周任务</span>
+      <span class="metric-card__label"><span aria-hidden="true">任</span>近 7 天任务</span>
       <strong>{{ metrics.task_count }}</strong>
       <small>按任务开始时间统计</small>
     </a>
@@ -420,7 +420,7 @@
             <small>{{ item.task.class_group.name if item.task.class_group else "班级" }}</small>
           </span>
           <span class="recent-task__meta">
-            {{ item.task.start_at.strftime("%m-%d %H:%M") }}
+            {{ display_time(item.task.start_at)[5:] }}
           </span>
           <span class="recent-progress" aria-label="出勤率 {{ attendance_rate }}%">
             <span class="recent-progress__labels">

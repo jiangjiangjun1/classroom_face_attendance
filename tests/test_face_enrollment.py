@@ -400,6 +400,49 @@ def test_reenrollment_requires_token_and_replaces_active_template(
         ]
 
 
+def test_reenrollment_preserves_latest_three_templates_and_one_active(
+    app, logged_in_client
+):
+    student_client, student_id = _bound_student_client(app, logged_in_client)
+    _grant_consent(student_client)
+    with app.app_context():
+        db.session.add_all(
+            [
+                FaceTemplate(
+                    student_id=student_id,
+                    encrypted_blob=f"ciphertext-{sample_no}",
+                    nonce=f"nonce-{sample_no}",
+                    tag=f"tag-{sample_no}",
+                    model_version="mock-v1",
+                    sample_no=sample_no,
+                    status="active",
+                )
+                for sample_no in (1, 2, 3)
+            ]
+        )
+        db.session.commit()
+
+    token = _issue_token(logged_in_client, student_id)
+    response = _enroll_with_token(student_client, token)
+
+    assert response.status_code == 200
+    with app.app_context():
+        templates = db.session.execute(
+            db.select(FaceTemplate).order_by(FaceTemplate.id)
+        ).scalars().all()
+        assert [template.status for template in templates] == [
+            "replaced",
+            "replaced",
+            "replaced",
+            "active",
+        ]
+        assert sum(
+            template.status == "active"
+            and template.model_version == "mock-v1"
+            for template in templates
+        ) == 1
+
+
 def test_reenrollment_after_revocation_also_requires_teacher_token(
     app, logged_in_client
 ):

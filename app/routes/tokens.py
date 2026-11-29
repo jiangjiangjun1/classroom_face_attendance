@@ -63,10 +63,12 @@ def create_enrollment_token():
     )
     db.session.commit()
     ttl = int(current_app.config.get("ENROLLMENT_TOKEN_TTL_SECONDS", 600))
-    return json_response(
+    response = json_response(
         data={
             "student_id": student.id,
             "token": raw_token,
             "expires_at": utc_isoformat(utcnow() + timedelta(seconds=ttl)),
         }
     )
+    response[0].headers["Cache-Control"] = "no-store"
+    return response

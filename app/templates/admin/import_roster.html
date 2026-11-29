@@ -199,7 +199,7 @@
             {% for class_group in classes %}
               <option
                 value="{{ class_group.id }}"
-                {% if request.args.get("class_id", type="int") == class_group.id %}selected{% endif %}
+                {% if selected_class_id == class_group.id %}selected{% endif %}
               >
                 {{ class_group.name }} · {{ class_group.class_code }}
               </option>

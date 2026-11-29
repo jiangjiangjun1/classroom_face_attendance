@@ -82,7 +82,7 @@ Implemented teacher pages:
 - `/admin/login`;
 - `/admin/change-password`;
 - `/admin`;
-- `/admin/tasks` (redirect to `/admin`);
+- `/admin/tasks` (complete teacher-owned task index);
 - `/admin/classes`;
 - `/admin/classes/import`;
 - `/admin/tasks/new`;

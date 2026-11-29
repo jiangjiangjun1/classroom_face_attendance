@@ -1,4 +1,4 @@
-import { api } from "./app.js";
+import { api, formatShanghaiTime } from "./app.js";
 
 const TASKS_API = "/api/v1/tasks";
 const LIFECYCLE_PATHS = {
@@ -27,16 +27,6 @@ const CORRECTION_STATUSES = new Set([
   "excused",
   "revoked",
 ]);
-
-const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
-  timeZone: "Asia/Shanghai",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-});
 
 function showGlobalError(message, requestId = "") {
   const region = document.querySelector("#error-region");
@@ -117,11 +107,7 @@ function closeDialog(id) {
 }
 
 function displayTime(value) {
-  if (!value) {
-    return "--";
-  }
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "--" : timeFormatter.format(date);
+  return formatShanghaiTime(value, "--");
 }
 
 function inputTimeToIso(value, label) {
@@ -400,14 +386,42 @@ function initializeTaskDetailPage() {
 
     const timeCell = document.createElement("td");
     timeCell.className = "task-time";
-    const time = document.createElement("span");
-    time.textContent = displayTime(row.checked_at);
-    timeCell.append(time);
+    if (row.checked_at) {
+      const time = document.createElement("span");
+      time.textContent = displayTime(row.checked_at);
+      timeCell.append(time);
+    }
     if (row.last_attempt_at) {
       const attempt = document.createElement("small");
       attempt.textContent = `最近尝试 ${displayTime(row.last_attempt_at)}`;
-      timeCell.append(document.createElement("br"), attempt);
+      if (timeCell.children.length) {
+        timeCell.append(document.createElement("br"));
+      }
+      timeCell.append(attempt);
     }
+    if (timeCell.children.length === 0) {
+      timeCell.textContent = "--";
+    }
+
+    const similarityCell = document.createElement("td");
+    const similarity = Number(row.similarity);
+    similarityCell.textContent =
+      row.similarity !== null &&
+      row.similarity !== undefined &&
+      Number.isFinite(similarity)
+        ? `${(similarity * 100).toFixed(1)}%`
+        : "--";
+
+    const evidenceCell = document.createElement("td");
+    evidenceCell.className = "task-evidence";
+    const evidence = [];
+    if (row.last_error_code !== null && row.last_error_code !== undefined) {
+      evidence.push(`错误码 ${row.last_error_code}`);
+    }
+    if (row.last_request_id) {
+      evidence.push(`请求 ID ${row.last_request_id}`);
+    }
+    evidenceCell.textContent = evidence.length ? evidence.join(" · ") : "--";
 
     const adjustmentCell = document.createElement("td");
     if (row.adjustment?.reason) {
@@ -432,6 +446,8 @@ function initializeTaskDetailPage() {
       statusCell,
       sourceCell,
       timeCell,
+      similarityCell,
+      evidenceCell,
       adjustmentCell,
       actionCell,
     );

@@ -548,6 +548,11 @@ def _write_success(
                 request_id=idempotency_key,
             )
         now = utcnow()
+        existing = _try_existing_record(task_id, student_id, idempotency_key)
+        if existing is not None:
+            _complete_idempotency(row, existing)
+            db.session.commit()
+            return existing
         precondition_result = _final_precondition_result(
             task_id=task_id,
             student_id=student_id,
@@ -561,12 +566,6 @@ def _write_success(
             _complete_idempotency(row, precondition_result)
             db.session.commit()
             return precondition_result
-
-        existing = _try_existing_record(task_id, student_id, idempotency_key)
-        if existing is not None:
-            _complete_idempotency(row, existing)
-            db.session.commit()
-            return existing
 
         checked_at = utcnow()
         record = AttendanceRecord(
@@ -670,6 +669,22 @@ def check_in(
     if state == "cancelled":
         return CheckInResult(20003, "任务已取消", state, http_status=409)
 
+    terminal_idempotency = _idempotency_row(
+        task.id, student.id, idempotency_key
+    )
+    terminal_result = (
+        _idempotency_result(terminal_idempotency)
+        if terminal_idempotency is not None
+        else None
+    )
+    if terminal_result is not None:
+        db.session.rollback()
+        return terminal_result
+
+    existing = _try_existing_record(task.id, student.id, idempotency_key)
+    if existing is not None:
+        return existing
+
     roster_link = db.session.execute(
         db.select(ClassStudent).filter_by(
             class_id=task.class_id,
@@ -736,22 +751,6 @@ def check_in(
             "template_unavailable",
             http_status=409,
         )
-
-    terminal_idempotency = _idempotency_row(
-        task.id, student.id, idempotency_key
-    )
-    terminal_result = (
-        _idempotency_result(terminal_idempotency)
-        if terminal_idempotency is not None
-        else None
-    )
-    if terminal_result is not None:
-        db.session.rollback()
-        return terminal_result
-
-    existing = _try_existing_record(task.id, student.id, idempotency_key)
-    if existing is not None:
-        return existing
 
     template_payloads = [
         {
@@ -877,6 +876,16 @@ def _adjustment_data(adjustment: ManualAdjustment | None) -> dict | None:
     }
 
 
+def _task_roster_condition(task: AttendanceTask):
+    return or_(
+        ClassStudent.is_active.is_(True),
+        and_(
+            ClassStudent.inactive_at.is_not(None),
+            task.created_at < ClassStudent.inactive_at,
+        ),
+    )
+
+
 def _attendance_rows_for_students(
     task: AttendanceTask, student_ids: list[int] | None
 ) -> list[dict]:
@@ -889,13 +898,7 @@ def _attendance_rows_for_students(
         .join(Student, Student.id == ClassStudent.student_id)
         .filter(
             ClassStudent.class_id == task.class_id,
-            or_(
-                ClassStudent.is_active.is_(True),
-                and_(
-                    ClassStudent.inactive_at.is_not(None),
-                    task.created_at < ClassStudent.inactive_at,
-                ),
-            ),
+            _task_roster_condition(task),
         )
     )
     if student_ids is not None:
@@ -1070,10 +1073,10 @@ def adjust_attendance(
     if task is None or task.teacher_id != teacher_id:
         raise AttendanceOperationError(10004, "任务不存在", 404)
     roster_link = db.session.execute(
-        db.select(ClassStudent).filter_by(
-            class_id=task.class_id,
-            student_id=student_id,
-            is_active=True,
+        db.select(ClassStudent).where(
+            ClassStudent.class_id == task.class_id,
+            ClassStudent.student_id == student_id,
+            _task_roster_condition(task),
         )
     ).scalar_one_or_none()
     if roster_link is None:

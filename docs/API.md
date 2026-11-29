@@ -311,8 +311,10 @@ Body:
 
 Activation requires current valid consent and a template whose model version is
 compatible with `FACE_MODEL_VERSION`. No consent returns `30006`; an incompatible
-or missing template returns `30004` or `10004`. Success writes
-`faces.template_activated`.
+or missing template returns `30004` or `10004`. Activating a currently inactive
+template when three active templates already use the current model version
+returns HTTP `409` with `30004`; no existing template or audit row is deleted.
+Success writes `faces.template_activated`.
 
 ### `POST /api/v1/classes/<class_id>/students/<student_id>/templates/deactivate`
 
@@ -379,7 +381,9 @@ Success returns:
 
 Only a keyed hash is stored. The token is single-use and expires according to
 `ENROLLMENT_TOKEN_TTL_SECONDS`. Issuance writes `enrollment.token_issued` and
-does not place the raw token in audit detail.
+does not place the raw token in audit detail. Because the response contains the
+raw bearer token, it is sent with `Cache-Control: no-store`. `expires_at` remains
+an explicit UTC API timestamp; the teacher UI renders it in `Asia/Shanghai`.
 
 ## Student session, binding, and consent
 
@@ -447,7 +451,10 @@ Multipart fields:
 The student must have current consent. The server stores only an AES-256-GCM
 encrypted normalized 128-dimensional embedding with a random nonce and
 authenticated metadata. It returns template metadata, never an image, embedding,
-nonce, tag, or ciphertext. Success writes `faces.template_activated`.
+nonce, tag, or ciphertext. Re-enrollment supersedes prior active templates in the
+same transaction and creates one current active template, so the three-template
+current-model cap is never exceeded and superseded rows remain as history.
+Success writes `faces.template_activated`.
 
 Relevant failures include `40001` for an invalid/oversized image, `40006` for
 missing consent, `40007` for a missing/invalid re-enrollment token, `40008` for
@@ -531,12 +538,13 @@ The observable route/service precedence is:
 4. a completed idempotency result for the same task, student, and key is
    returned; an unexpired pending request is waited on;
 5. server-derived task state;
-6. active roster membership;
-7. current consent;
-8. image content safety, including format, size, and dimensions;
-9. face-model configuration and availability;
-10. at least one active template compatible with the model;
-11. idempotency and existing-record checks repeated after template availability;
+6. an existing successful attendance record for the same task and student is
+   returned for a new key as `20005` with `duplicate=true`;
+7. active roster membership for a new successful match;
+8. current consent for a new successful match;
+9. image content safety, including format, size, and dimensions;
+10. face-model configuration and availability;
+11. at least one active template compatible with the model;
 12. idempotency claim, template decryption, face match, and transactional write.
 
 The request-shape checks in step 2 occur before task lookup. A terminal
@@ -544,11 +552,14 @@ idempotency result in step 4 is replayed before task state, roster, consent,
 image, model, or template checks are repeated, so the same key returns the
 original result even if the task has since closed. A different concurrent request
 may return `20006` while the original is still processing. Image content
-validation in step 8 occurs before model and template checks: an invalid image
+validation in step 9 occurs before model and template checks: an invalid image
 therefore returns `40001` before an unavailable model or missing compatible
-template. Successful check-in writes `attendance.checkin`; failed image
-validation and recognition attempts retain only attempt metadata, never the
-image.
+template. A new key also returns the unique existing successful record after task
+state validation but before roster, consent, template, or face-processing checks,
+so later consent revocation or membership/template changes do not turn an earlier
+success into a precondition error. Successful check-in writes
+`attendance.checkin`; failed image validation and recognition attempts retain
+only attempt metadata, never the image.
 
 ## Results, corrections, and export
 
@@ -596,6 +607,9 @@ more than 120 characters. A missing reason returns `10001` with
 student must remain in the teacher's active roster scope or the response is
 `10004`.
 
+Manual correction uses the same task-time roster rule as results: active
+membership plus membership that became inactive only after task creation.
+Membership inactive at or before task creation is rejected as `10004`.
 Corrections are append-only `manual_adjustment` rows. The original attendance
 fact and timestamp are retained. Success writes `attendance.adjust` with old/new
 status, student ID, and the redacted reason.
@@ -719,7 +733,7 @@ requests redirect to `/admin/login`; a mandatory password change redirects to
 | GET | `/admin/login` | T01 login page |
 | GET | `/admin/change-password` | Mandatory password rotation |
 | GET | `/admin` | T02 task overview |
-| GET | `/admin/tasks` | Redirect to `/admin` |
+| GET | `/admin/tasks` | Complete teacher-owned task index |
 | GET | `/admin/classes` | T03/T04 class roster and student drawer |
 | GET | `/admin/classes/import` | T09 XLSX roster import |
 | GET | `/admin/tasks/new` | T05 task creation |
@@ -732,7 +746,9 @@ HTML/meta/data attributes. JavaScript uses same-origin `/api/v1` requests for li
 data and mutations. The static modules are served from
 `/static/admin/app.css`, `/static/admin/app.js`, `/static/admin/dashboard.js`,
 `/static/admin/classes.js`, `/static/admin/tasks.js`, and
-`/static/admin/audit.js`.
+`/static/admin/audit.js`. All teacher page templates and JavaScript modules are
+checked for presence by CI. The task index lists every teacher-owned task rather
+than redirecting to the six-item dashboard slice.
 
 ## Common business codes
 

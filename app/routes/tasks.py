@@ -60,6 +60,19 @@ def _lifecycle_task(task_id: int) -> AttendanceTask | None:
     ).scalar_one_or_none()
 
 
+def _lifecycle_reason() -> str | None:
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return None
+    reason = payload.get("reason")
+    if not isinstance(reason, str):
+        return None
+    normalized = reason.strip()
+    if not normalized or len(normalized) > 120:
+        return None
+    return normalized
+
+
 @bp.get("")
 @login_required
 def list_tasks():
@@ -125,8 +138,8 @@ def end_task(task_id: int):
     task = _lifecycle_task(task_id)
     if task is None:
         return json_response(10004, "任务不存在", http_status=404)
-    reason = str((request.get_json(silent=True) or {}).get("reason", "")).strip()
-    if not reason or len(reason) > 120:
+    reason = _lifecycle_reason()
+    if reason is None:
         return json_response(
             10001, "结束任务必须填写原因且不超过 120 字", http_status=400
         )
@@ -155,8 +168,8 @@ def cancel_task(task_id: int):
     task = _lifecycle_task(task_id)
     if task is None:
         return json_response(10004, "任务不存在", http_status=404)
-    reason = str((request.get_json(silent=True) or {}).get("reason", "")).strip()
-    if not reason or len(reason) > 120:
+    reason = _lifecycle_reason()
+    if reason is None:
         return json_response(
             10001, "取消任务必须填写原因且不超过 120 字", http_status=400
         )

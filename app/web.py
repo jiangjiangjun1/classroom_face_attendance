@@ -158,6 +158,7 @@ def dashboard():
     return render_template(
         "admin/dashboard.html",
         active_page="dashboard",
+        display_time=_display_time,
         **_dashboard_snapshot(g.teacher.id),
     )
 
@@ -165,8 +166,28 @@ def dashboard():
 @bp.get("/tasks", strict_slashes=False)
 @web_login_required
 def tasks_index():
-    dashboard_path = url_for("web.dashboard").rstrip("/") or "/"
-    return redirect(dashboard_path)
+    now = utcnow()
+    tasks = (
+        db.session.execute(
+            db.select(AttendanceTask)
+            .filter_by(teacher_id=g.teacher.id)
+            .order_by(
+                AttendanceTask.start_at.desc(),
+                AttendanceTask.id.desc(),
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return render_template(
+        "admin/task_index.html",
+        active_page="tasks",
+        task_items=[
+            {"task": task, "state": task_state(task, now)}
+            for task in tasks
+        ],
+        display_time=_display_time,
+    )
 
 
 @bp.get("/classes")
@@ -190,10 +211,18 @@ def classes_page():
 @bp.get("/classes/import")
 @web_login_required
 def import_roster_page():
+    classes = _teacher_classes(g.teacher.id)
+    selected_class_id = request.args.get("class_id", type=int)
+    available_ids = {item.id for item in classes}
+    if selected_class_id not in available_ids:
+        selected_class_id = None
+    if "class_id" not in request.args and classes:
+        selected_class_id = classes[0].id
     return render_template(
         "admin/import_roster.html",
         active_page="classes",
-        classes=_teacher_classes(g.teacher.id),
+        classes=classes,
+        selected_class_id=selected_class_id,
     )
 
 

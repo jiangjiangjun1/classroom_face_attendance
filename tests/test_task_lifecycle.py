@@ -201,6 +201,39 @@ def test_lifecycle_actions_validate_reason(
         assert db.session.execute(db.select(AuditLog)).all() == []
 
 
+@pytest.mark.parametrize("action", ["end", "cancel"])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "null",
+        "[]",
+        '"not-an-object"',
+        '{"reason": null}',
+        '{"reason": 42}',
+    ],
+)
+def test_lifecycle_actions_reject_malformed_json_payloads(
+    app, logged_in_client, action, payload
+):
+    class_id = create_class(app, class_code=f"WEB-MALFORMED-{action}")
+    task_id, _ = create_task(app, class_id=class_id)
+
+    response = logged_in_client.post(
+        f"/api/v1/tasks/{task_id}/{action}",
+        data=payload,
+        content_type="application/json",
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == 10001
+    with app.app_context():
+        task = db.session.get(AttendanceTask, task_id)
+        assert task.closed_at is None
+        assert task.cancelled_at is None
+        assert db.session.execute(db.select(AuditLog)).all() == []
+
+
 def test_explicitly_closed_task_rejects_checkin_before_face_processing(
     app, logged_in_client, monkeypatch
 ):

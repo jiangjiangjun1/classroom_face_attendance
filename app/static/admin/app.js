@@ -1,6 +1,33 @@
 const csrf =
   document.querySelector('meta[name="csrf-token"]')?.content || "";
 
+const shanghaiTimeFormatter = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+export function formatShanghaiTime(value, fallback = "--") {
+  if (!value) {
+    return fallback;
+  }
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return fallback;
+  }
+  const parts = Object.fromEntries(
+    shanghaiTimeFormatter
+      .formatToParts(date)
+      .filter((part) => part.type !== "literal")
+      .map((part) => [part.type, part.value]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+}
+
 export async function api(path, options = {}) {
   const { redirectOnUnauthorized = true, ...fetchOptions } = options;
   const response = await fetch(path, {

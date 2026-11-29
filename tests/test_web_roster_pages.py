@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -489,10 +490,37 @@ def test_dashboard_renders_metrics_and_task_root(logged_in_client):
     body = response.get_data(as_text=True)
 
     assert response.status_code == 200
-    assert "本周任务" in body
+    assert "近 7 天任务" in body
+    assert "本周任务" not in body
     assert 'id="dashboard-metrics"' in body
     assert 'id="recent-tasks"' in body
     assert "/static/admin/dashboard.js" in body
+
+
+def test_dashboard_formats_recent_task_time_in_shanghai(
+    app, logged_in_client
+):
+    teacher_id = _teacher_id(app)
+    class_id = create_class(app, class_code="WEB-DASH-TIME")
+    with app.app_context():
+        db.session.add(
+            AttendanceTask(
+                public_id="web-dashboard-known-utc",
+                class_id=class_id,
+                teacher_id=teacher_id,
+                course_name="时区回归课程",
+                start_at=datetime(2026, 11, 29, 1, 0),
+                end_at=datetime(2026, 11, 29, 2, 0),
+            )
+        )
+        db.session.commit()
+
+    response = logged_in_client.get("/admin")
+    body = response.get_data(as_text=True)
+
+    assert response.status_code == 200
+    assert "11-29 09:00" in body
+    assert "11-29 01:00" not in body
 
 
 def test_dashboard_snapshot_excludes_future_tasks_from_seven_day_metrics(app):
@@ -581,9 +609,11 @@ def test_classes_page_preserves_selected_class_from_query(app, logged_in_client)
 
 
 def test_import_page_contains_upload_and_preview(app, logged_in_client):
-    create_class(app, class_code="WEB-IMPORT", name="导入班")
+    class_id = create_class(app, class_code="WEB-IMPORT", name="导入班")
 
-    response = logged_in_client.get("/admin/classes/import")
+    response = logged_in_client.get(
+        f"/admin/classes/import?class_id={class_id}"
+    )
     body = response.get_data(as_text=True)
 
     assert response.status_code == 200
@@ -591,6 +621,10 @@ def test_import_page_contains_upload_and_preview(app, logged_in_client):
     assert 'id="import-result"' in body
     assert 'enctype="multipart/form-data"' in body
     assert "导入班" in body
+    assert re.search(
+        rf'value="{class_id}"\s+selected',
+        body,
+    )
     assert "/static/admin/classes.js" in body
 
 
@@ -683,6 +717,90 @@ console.log(JSON.stringify(Object.fromEntries(summary)));
     )
 
     assert result["所属班级"] == "Alpha、Beta"
+
+
+def test_t04_drawer_formats_timeline_times_in_shanghai():
+    result = _run_classes_module(
+        """
+classesModule.renderDrawer({
+  student_id: 7,
+  student_no: "DETAIL-7",
+  name: "时间线学生",
+  classes: [],
+  binding: { bound: true },
+  consent: { granted: true },
+  templates: [],
+  timeline: [
+    {
+      event_type: "privacy.consent_granted",
+      result: "success",
+      created_at: "2026-11-29T01:00:00Z",
+    },
+  ],
+});
+const item = elements.get("#t04-timeline").children[0];
+console.log(
+  JSON.stringify({
+    meta: item.children[0].children[1].textContent,
+  }),
+);
+"""
+    )
+
+    assert "09:00" in result["meta"]
+    assert "01:00" not in result["meta"]
+
+
+def test_t03_token_expiry_formats_in_shanghai():
+    result = _run_classes_interaction_module(
+        """
+fetchRequests[0].resolve(jsonResponse({ code: 0, data: [] }));
+await flush();
+const rosterPromise = classesModule.loadRoster(1);
+fetchRequests.at(-1).resolve(
+  jsonResponse({
+    code: 0,
+    data: [
+      {
+        student_id: 7,
+        student_no: "TOKEN-7",
+        name: "令牌学生",
+        bound: true,
+        consent_granted: true,
+        template_status: "active",
+        active_template_count: 1,
+      },
+    ],
+  }),
+);
+await rosterPromise;
+
+const tokenTrigger = new FakeNode();
+tokenTrigger.dataset.rosterAction = "token";
+tokenTrigger.dataset.studentId = "7";
+element("#roster-body").dispatch("click", { target: tokenTrigger });
+await flush(1);
+fetchRequests.at(-1).resolve(
+  jsonResponse({
+    code: 0,
+    data: {
+      token: "one-time-token",
+      expires_at: "2026-11-29T01:00:00Z",
+    },
+  }),
+);
+await flush(4);
+
+console.log(
+  JSON.stringify({
+    expiry: element("#token-expiry").textContent,
+  }),
+);
+"""
+    )
+
+    assert "09:00" in result["expiry"]
+    assert "01:00" not in result["expiry"]
 
 
 def test_t04_drawer_displays_request_ids_for_detail_and_lifecycle_errors():
@@ -959,6 +1077,144 @@ console.log(
         for item in result["finalControls"]
         if item["disabled"]
     } == {"原已禁用"}
+
+
+def test_t04_out_of_order_detail_keeps_display_and_action_target_on_latest_student():
+    result = _run_classes_interaction_module(
+        """
+fetchRequests[0].resolve(jsonResponse({ code: 0, data: [] }));
+await flush();
+
+const rosterRows = [
+  {
+    student_id: 7,
+    student_no: "A-7",
+    name: "学生甲",
+    bound: true,
+    consent_granted: true,
+    template_status: "active",
+    active_template_count: 1,
+  },
+  {
+    student_id: 8,
+    student_no: "B-8",
+    name: "学生乙",
+    bound: true,
+    consent_granted: true,
+    template_status: "active",
+    active_template_count: 1,
+  },
+];
+const rosterPromise = classesModule.loadRoster(1);
+fetchRequests.at(-1).resolve(jsonResponse({ code: 0, data: rosterRows }));
+await rosterPromise;
+
+const rosterBody = element("#roster-body");
+const detailA = new FakeNode();
+detailA.dataset.rosterAction = "detail";
+detailA.dataset.studentId = "7";
+rosterBody.dispatch("click", { target: detailA });
+await flush(1);
+const detailRequestA = fetchRequests.at(-1);
+
+const detailB = new FakeNode();
+detailB.dataset.rosterAction = "detail";
+detailB.dataset.studentId = "8";
+rosterBody.dispatch("click", { target: detailB });
+await flush(1);
+const detailRequestB = fetchRequests.at(-1);
+
+detailRequestB.resolve(
+  jsonResponse({
+    code: 0,
+    data: {
+      student_id: 8,
+      student_no: "B-8",
+      name: "学生乙",
+      binding: { bound: true },
+      consent: { granted: true },
+      classes: [],
+      templates: [],
+      timeline: [],
+    },
+  }),
+);
+await flush(4);
+
+detailRequestA.resolve(
+  jsonResponse({
+    code: 0,
+    data: {
+      student_id: 7,
+      student_no: "A-7",
+      name: "学生甲",
+      binding: { bound: true },
+      consent: { granted: true },
+      classes: [],
+      templates: [],
+      timeline: [],
+    },
+  }),
+);
+await flush(4);
+
+const drawer = element("#student-detail-drawer");
+const unbind = actionButton("unbind", "解除绑定");
+drawer.append(unbind);
+element("#t04-reason").value = "复核当前显示的学生";
+drawer.dispatch("click", { target: unbind });
+await flush(2);
+const lifecycleRequest = fetchRequests.at(-1);
+
+console.log(
+  JSON.stringify({
+    subtitle: element("#student-detail-subtitle").textContent,
+    lifecyclePath: lifecycleRequest.path,
+  }),
+);
+"""
+    )
+
+    assert result == {
+        "subtitle": "学生乙 · B-8",
+        "lifecyclePath": "/api/v1/classes/1/students/8/unbind",
+    }
+
+
+def test_classes_import_link_tracks_client_side_class_selection():
+    result = _run_classes_interaction_module(
+        """
+fetchRequests[0].resolve(
+  jsonResponse({
+    code: 0,
+    data: [
+      { id: 1, name: "一班", class_code: "A", is_active: true },
+      { id: 2, name: "二班", class_code: "B", is_active: true },
+    ],
+  }),
+);
+await flush();
+const initialRoster = fetchRequests.at(-1);
+initialRoster.resolve(jsonResponse({ code: 0, data: [] }));
+await flush();
+
+const importLink = element("#classes-import-link");
+importLink.href = "/admin/classes/import?class_id=1";
+const selector = element("#class-selector");
+selector.value = "2";
+selector.dispatch("change", { target: selector });
+await flush(1);
+const selectedRoster = fetchRequests.at(-1);
+selectedRoster.resolve(jsonResponse({ code: 0, data: [] }));
+await flush(4);
+
+console.log(JSON.stringify({ href: importLink.href }));
+"""
+    )
+
+    assert result["href"].endswith(
+        "/admin/classes/import?class_id=2"
+    )
 
 
 def test_placeholder_class_shows_selection_prompt_in_empty_roster():

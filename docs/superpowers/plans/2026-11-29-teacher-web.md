@@ -805,7 +805,7 @@ def test_dashboard_renders_metrics_and_task_root(logged_in_client):
     response = logged_in_client.get("/admin")
     body = response.get_data(as_text=True)
     assert response.status_code == 200
-    assert "本周任务" in body
+    assert "近 7 天任务" in body
     assert 'id="dashboard-metrics"' in body
     assert 'id="recent-tasks"' in body
 

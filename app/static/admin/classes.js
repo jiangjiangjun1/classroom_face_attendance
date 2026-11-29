@@ -1,4 +1,4 @@
-import { api } from "./app.js";
+import { api, formatShanghaiTime } from "./app.js";
 
 const csrf =
   document.querySelector('meta[name="csrf-token"]')?.content || "";
@@ -12,6 +12,9 @@ const state = {
   roster: [],
   detail: null,
   detailStudentId: null,
+  detailClassId: null,
+  detailRequest: 0,
+  detailAbortController: null,
   detailActionPending: false,
   rosterRequest: 0,
 };
@@ -28,6 +31,7 @@ const rosterCount = document.querySelector("#roster-count");
 const classesLoading = document.querySelector("#class-loading");
 const classesEmpty = document.querySelector("#classes-empty");
 const classesError = document.querySelector("#classes-error");
+const importLink = document.querySelector("#classes-import-link");
 
 const drawer = document.querySelector("#student-detail-drawer");
 const drawerLoading = document.querySelector("#t04-loading");
@@ -100,6 +104,15 @@ function setRosterEmptyState(hasClass) {
       ? "可以逐位添加，或通过 Excel 一次导入。"
       : "选择班级后查看学生名单和身份状态。";
   }
+}
+
+function updateImportLink() {
+  if (!importLink) {
+    return;
+  }
+  importLink.href = state.classId
+    ? `/admin/classes/import?class_id=${encodeURIComponent(state.classId)}`
+    : "/admin/classes/import";
 }
 
 function drawerFeedback(message, requestId = "") {
@@ -319,6 +332,7 @@ export function renderRoster(rows) {
 
 export async function loadRoster(classId = state.classId) {
   state.classId = classId ? Number(classId) : null;
+  updateImportLink();
   state.rosterRequest += 1;
   const requestId = state.rosterRequest;
   setRosterError();
@@ -372,8 +386,12 @@ export async function loadRoster(classId = state.classId) {
   }
 }
 
-export function renderDrawer(detail) {
+export function renderDrawer(detail, context = null) {
   state.detail = detail;
+  if (context) {
+    state.detailStudentId = Number(context.studentId);
+    state.detailClassId = Number(context.classId);
+  }
   if (drawerSubtitle) {
     drawerSubtitle.textContent = `${detail.name} · ${detail.student_no}`;
   }
@@ -445,7 +463,11 @@ export function renderDrawer(detail) {
       const title = document.createElement("strong");
       title.textContent = event.event_type;
       const meta = document.createElement("small");
-      meta.textContent = `${event.created_at || ""} · ${event.result}`;
+      const displayedTime = formatShanghaiTime(
+        event.created_at,
+        event.created_at || "",
+      );
+      meta.textContent = `${displayedTime} · ${event.result}`;
       copy.append(title, meta);
       item.append(copy);
       drawerTimeline.append(item);
@@ -454,7 +476,11 @@ export function renderDrawer(detail) {
 }
 
 async function openStudentDetail(studentId) {
-  state.detailStudentId = Number(studentId);
+  state.detailRequest += 1;
+  const requestId = state.detailRequest;
+  state.detailAbortController?.abort();
+  const controller = new AbortController();
+  state.detailAbortController = controller;
   state.detail = null;
   openDialog("student-detail-drawer");
   setDrawerError();
@@ -473,19 +499,34 @@ async function openStudentDetail(studentId) {
   }
 
   try {
+    const classId = state.classId;
     const student = state.roster.find(
       (item) => item.student_id === Number(studentId),
     );
-    const detailPath = `/api/v1/classes/${state.classId}/students/${student.student_id}`;
-    const detail = await requestData(detailPath);
-    renderDrawer(detail);
+    if (!student || !classId) {
+      throw new Error("学生不在当前班级名单中。");
+    }
+    const detailPath = `/api/v1/classes/${classId}/students/${student.student_id}`;
+    const detail = await requestData(detailPath, {
+      signal: controller.signal,
+    });
+    if (requestId !== state.detailRequest) {
+      return;
+    }
+    renderDrawer(detail, {
+      studentId: student.student_id,
+      classId,
+    });
     if (drawerContent) {
       drawerContent.hidden = false;
     }
   } catch (error) {
+    if (requestId !== state.detailRequest || error.name === "AbortError") {
+      return;
+    }
     setDrawerError(error.message, error.requestId);
   } finally {
-    if (drawerLoading) {
+    if (requestId === state.detailRequest && drawerLoading) {
       drawerLoading.hidden = true;
     }
   }
@@ -511,21 +552,22 @@ function showToken(token, expiresAt = "") {
     tokenValue.textContent = token;
   }
   if (expiry) {
+    const displayedExpiry = formatShanghaiTime(expiresAt, expiresAt);
     expiry.textContent = expiresAt
-      ? `有效期至 ${expiresAt}。关闭后需要重新签发。`
+      ? `有效期至 ${displayedExpiry}。关闭后需要重新签发。`
       : "一次性令牌，请及时交付学生。";
   }
   openDialog("token-dialog");
 }
 
-function studentLifecyclePath(action, student, templateId = null) {
+function studentLifecyclePath(action, studentId, classId = state.classId) {
   const suffixByAction = {
     unbind: "/unbind",
     activate: "/templates/activate",
     deactivate: "/templates/deactivate",
     "re-enrollment": "/re-enrollment",
   };
-  const base = `/api/v1/classes/${state.classId}/students/${student.student_id}`;
+  const base = `/api/v1/classes/${classId}/students/${studentId}`;
   return `${base}${suffixByAction[action]}`;
 }
 
@@ -534,12 +576,15 @@ async function performDetailAction(trigger) {
   if (state.detailActionPending) {
     return;
   }
-  const student = state.roster.find(
-    (item) => item.student_id === Number(state.detailStudentId),
-  );
-  if (!student || !action) {
+  const detail = state.detail;
+  if (!detail || !state.detailClassId || !action) {
     return;
   }
+  const student = {
+    student_id: detail.student_id,
+    name: detail.name,
+  };
+  const classId = state.detailClassId;
   const reason = drawerReason?.value.trim() || "";
   if (!reason) {
     setDrawerMessage("请先填写操作原因。");
@@ -574,7 +619,7 @@ async function performDetailAction(trigger) {
       payload.template_id = templateId;
     }
     const data = await requestData(
-      studentLifecyclePath(action, student, templateId),
+      studentLifecyclePath(action, student.student_id, classId),
       {
         method: "POST",
         body: JSON.stringify(payload),
@@ -598,19 +643,27 @@ async function performDetailAction(trigger) {
 }
 
 async function refreshStudentDetail(studentId) {
-  const student = state.roster.find((item) => item.student_id === Number(studentId));
-  if (!student) {
+  const classId = state.detailClassId;
+  if (!classId) {
     return;
   }
+  state.detailRequest += 1;
+  const requestId = state.detailRequest;
   try {
     const detail = await requestData(
-      `/api/v1/classes/${state.classId}/students/${student.student_id}`,
+      `/api/v1/classes/${classId}/students/${Number(studentId)}`,
     );
-    renderDrawer(detail);
+    if (requestId !== state.detailRequest) {
+      return;
+    }
+    renderDrawer(detail, { studentId, classId });
     if (drawerContent) {
       drawerContent.hidden = false;
     }
   } catch (error) {
+    if (requestId !== state.detailRequest) {
+      return;
+    }
     setDrawerError(error.message, error.requestId);
   }
 }

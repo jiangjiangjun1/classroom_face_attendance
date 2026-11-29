@@ -185,12 +185,12 @@ The current audit page reported no browser console messages. The initial login
 page reported one `favicon.ico` HTTP 404 console error; it did not block the
 smoke flow.
 
-One Task 6 interaction risk was observed without changing application behavior:
+One Task 6 interaction risk was observed during the original smoke:
 after selecting class A on `/admin/classes`, the `导入 Excel` link still carried
 the initially selected class B query value. The import page also opened without
 that query value preselected. The smoke continued by selecting class A in the
 import form and verified the import there. This remaining UI context issue
-should be handled in a separate Task 6 follow-up if required.
+was subsequently fixed in the final integration fix wave below.
 
 ## Final verification evidence
 
@@ -283,3 +283,34 @@ PASS: check-in precedence, roster scope, import reactivation, XLSX shape, and pe
 
 The browser smoke was not rerun for this documentation-only fix; the evidence
 above cites the existing browser artifacts and the previously observed checks.
+
+## Final integration fix wave
+
+The whole-branch review findings were addressed after Task 9:
+
+- T04 detail requests are sequenced and aborted. Lifecycle actions use the
+  identity in the rendered detail, including class context, so an out-of-order
+  response cannot make a destructive action target another student.
+- The class-page import link follows client-side class selection, and
+  `/admin/classes/import?class_id=...` preselects only a valid teacher-owned class.
+- Manual correction uses the same task-time roster predicate as results.
+- A new check-in idempotency key returns the existing successful record after
+  task-state validation but before mutable roster, consent, template, and face
+  checks.
+- `/admin/tasks` is a complete teacher-owned task index instead of a dashboard
+  redirect. The recent-six dashboard remains a summary only.
+- Teacher activation rejects a fourth active template for the current model
+  version with a transactional HTTP `409`; re-enrollment retains superseded rows
+  as non-active history and leaves one current active template.
+- Dashboard times, T04 timeline times, T03 token expiry, and task evidence times
+  use the `Asia/Shanghai` display path. Dashboard rolling-window labels say
+  `近 7 天`.
+- Lifecycle routes reject non-object JSON and non-string/null reasons. The raw
+  T03 token response is `Cache-Control: no-store`.
+- Task detail displays similarity, latest error code, and latest request ID as
+  safe text nodes.
+- CI checks every teacher page template and JavaScript module. The
+  `2026-11-29_task_closed_at.sql` migration is listed in `migrations/README.md`.
+
+This section records implementation scope only. It is not a new browser smoke or
+a final re-review approval.

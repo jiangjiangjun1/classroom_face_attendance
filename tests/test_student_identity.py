@@ -217,6 +217,21 @@ def test_teacher_can_issue_token_when_student_is_in_multiple_classes(
     assert len(response.get_json()["data"]["token"]) >= 64
 
 
+def test_enrollment_token_response_is_not_cacheable(
+    app, logged_in_client
+):
+    student_id = _create_student(app, student_no="TOKEN-NO-STORE-1")
+
+    response = logged_in_client.post(
+        "/api/v1/enrollment-tokens",
+        json={"student_id": student_id},
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+
+
 def test_enrollment_tokens_fail_closed_when_wrong_expired_or_reused(app):
     with app.app_context():
         student = Student(student_no="TOKEN-1", name="令牌测试")

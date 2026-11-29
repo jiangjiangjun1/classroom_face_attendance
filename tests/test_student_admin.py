@@ -967,6 +967,36 @@ def test_activation_rejects_incompatible_model_version(
         assert db.session.execute(db.select(AuditLog)).all() == []
 
 
+def test_activation_rejects_fourth_current_model_template(
+    app, logged_in_client
+):
+    class_id, student_id, _ = _bound_enrolled_student(app)
+    _, inactive_id = _lifecycle_template_ids(app, student_id)
+    _add_template(app, student_id, status="active", sample_no=3)
+    _add_template(app, student_id, status="active", sample_no=4)
+
+    response = logged_in_client.post(
+        _lifecycle_url(class_id, student_id, "activate"),
+        json=_lifecycle_payload("activate", inactive_id, "尝试启用第四个模板"),
+        headers=logged_in_client.csrf_headers,
+    )
+
+    assert response.status_code == 409
+    assert response.get_json()["code"] == 30004
+    assert response.get_json()["message"] == "当前模型版本最多启用 3 个模板"
+    with app.app_context():
+        assert db.session.get(FaceTemplate, inactive_id).status == "inactive"
+        active_count = db.session.execute(
+            db.select(db.func.count(FaceTemplate.id)).filter_by(
+                student_id=student_id,
+                model_version="mock-v1",
+                status="active",
+            )
+        ).scalar_one()
+        assert active_count == 3
+        assert db.session.execute(db.select(AuditLog)).all() == []
+
+
 def test_activate_then_deactivate_template_audits_metadata_only(
     app, logged_in_client
 ):

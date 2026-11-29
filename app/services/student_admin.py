@@ -20,6 +20,9 @@ from .time import utc_isoformat
 from .tokens import issue_enrollment_token
 
 
+MAX_ACTIVE_TEMPLATES_PER_MODEL_VERSION = 3
+
+
 class StudentAdminNotFound(Exception):
     pass
 
@@ -193,7 +196,21 @@ def activate_template(
                 "模板模型版本不兼容",
                 409,
             )
-        template.status = "active"
+        if template.status != "active":
+            active_ids = db.session.execute(
+                db.select(FaceTemplate.id).filter_by(
+                    student_id=student_id,
+                    model_version=current_model,
+                    status="active",
+                )
+            ).scalars().all()
+            if len(active_ids) >= MAX_ACTIVE_TEMPLATES_PER_MODEL_VERSION:
+                raise StudentAdminConflict(
+                    30004,
+                    "当前模型版本最多启用 3 个模板",
+                    409,
+                )
+            template.status = "active"
         write_audit(
             "faces.template_activated",
             str(teacher_id),
