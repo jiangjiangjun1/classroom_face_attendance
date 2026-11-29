@@ -94,6 +94,208 @@ const classesModule = await import({json.dumps(module_url)});
     return json.loads(result.stdout)
 
 
+def _run_classes_interaction_module(script: str) -> dict:
+    module_url = (
+        Path(__file__).resolve().parents[1]
+        / "app/static/admin/classes.js"
+    ).as_uri()
+    harness = """
+class FakeNode {
+  constructor() {
+    this.children = [];
+    this.dataset = {};
+    this.hidden = false;
+    this.disabled = false;
+    this.open = false;
+    this.content = "";
+    this.textContent = "";
+    this.value = "";
+    this.parent = null;
+    this.listeners = new Map();
+    this.attributes = new Map();
+    this.classList = {
+      toggle() {},
+      add() {},
+      remove() {},
+    };
+  }
+  append(...children) {
+    for (const child of children) {
+      child.parent = this;
+      this.children.push(child);
+    }
+  }
+  replaceChildren(...children) {
+    this.children = [];
+    this.append(...children);
+  }
+  addEventListener(type, handler) {
+    if (!this.listeners.has(type)) {
+      this.listeners.set(type, []);
+    }
+    this.listeners.get(type).push(handler);
+  }
+  dispatch(type, event) {
+    for (const handler of this.listeners.get(type) || []) {
+      handler(event);
+    }
+  }
+  setAttribute(name, value) {
+    this.attributes.set(name, String(value));
+  }
+  removeAttribute(name) {
+    this.attributes.delete(name);
+  }
+  showModal() {
+    this.open = true;
+  }
+  close() {
+    this.open = false;
+  }
+  focus() {}
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] || null;
+  }
+  querySelectorAll(selector) {
+    const matches = [];
+    const visit = (node) => {
+      for (const child of node.children) {
+        if (matchesSelector(child, selector)) {
+          matches.push(child);
+        }
+        visit(child);
+      }
+    };
+    visit(this);
+    return matches;
+  }
+  closest(selector) {
+    let node = this;
+    while (node) {
+      if (matchesSelector(node, selector)) {
+        return node;
+      }
+      node = node.parent;
+    }
+    return null;
+  }
+}
+
+function matchesSelector(node, selector) {
+  if (selector.startsWith("#")) {
+    return node.id === selector.slice(1);
+  }
+  if (selector === "dialog") {
+    return node.tagName === "dialog";
+  }
+  if (selector === "button") {
+    return node.tagName === "button";
+  }
+  if (selector === "[data-t04-action]") {
+    return node.dataset.t04Action !== undefined;
+  }
+  if (selector === "[data-roster-action]") {
+    return node.dataset.rosterAction !== undefined;
+  }
+  return false;
+}
+
+const elements = new Map();
+const element = (selector) => {
+  if (!elements.has(selector)) {
+    const node = new FakeNode();
+    node.id = selector.startsWith("#") ? selector.slice(1) : "";
+    elements.set(selector, node);
+  }
+  return elements.get(selector);
+};
+
+const classesPage = element("#classes-page");
+classesPage.dataset.selectedClassId = "";
+
+globalThis.document = {
+  querySelector(selector) {
+    return element(selector);
+  },
+  querySelectorAll() {
+    return [];
+  },
+  createElement(tagName) {
+    const node = new FakeNode();
+    node.tagName = tagName;
+    return node;
+  },
+  getElementById(id) {
+    return element(`#${id}`);
+  },
+};
+
+globalThis.window = {
+  confirm() {
+    return true;
+  },
+  location: {
+    href: "http://example.test/admin/classes",
+    assign() {},
+  },
+  history: {
+    replaceState() {},
+  },
+  setTimeout(callback) {
+    callback();
+    return 0;
+  },
+};
+
+const fetchRequests = [];
+globalThis.fetch = (path, options = {}) =>
+  new Promise((resolve) => {
+    fetchRequests.push({ path, options, resolve });
+  });
+
+const jsonResponse = (body, status = 200) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  async json() {
+    return body;
+  },
+});
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const flush = async (rounds = 6) => {
+  for (let index = 0; index < rounds; index += 1) {
+    await tick();
+  }
+};
+const actionButton = (action, label) => {
+  const node = new FakeNode();
+  node.tagName = "button";
+  node.dataset.t04Action = action;
+  node.textContent = label;
+  return node;
+};
+
+const classesModule = await import(__MODULE_URL__);
+__SCRIPT__
+"""
+    harness = harness.replace("__MODULE_URL__", json.dumps(module_url))
+    harness = harness.replace("__SCRIPT__", script)
+    result = subprocess.run(
+        [
+            "node",
+            "--experimental-default-type=module",
+            "--input-type=module",
+            "-e",
+            harness,
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+    return json.loads(result.stdout)
+
+
 def _teacher_id(app) -> int:
     with app.app_context():
         return db.session.execute(db.select(Teacher)).scalar_one().id
@@ -481,6 +683,282 @@ console.log(JSON.stringify(Object.fromEntries(summary)));
     )
 
     assert result["所属班级"] == "Alpha、Beta"
+
+
+def test_t04_drawer_displays_request_ids_for_detail_and_lifecycle_errors():
+    result = _run_classes_interaction_module(
+        """
+fetchRequests[0].resolve(jsonResponse({ code: 0, data: [] }));
+await flush();
+
+const rosterPromise = classesModule.loadRoster(1);
+fetchRequests.at(-1).resolve(
+  jsonResponse({
+    code: 0,
+    data: [
+      {
+        student_id: 7,
+        student_no: "DETAIL-7",
+        name: "请求编号学生",
+        bound: true,
+        consent_granted: true,
+        template_status: "active",
+        active_template_count: 1,
+      },
+    ],
+  }),
+);
+await rosterPromise;
+
+const rosterBody = element("#roster-body");
+const detailTrigger = new FakeNode();
+detailTrigger.dataset.rosterAction = "detail";
+detailTrigger.dataset.studentId = "7";
+rosterBody.dispatch("click", { target: detailTrigger });
+
+fetchRequests.at(-1).resolve(
+  jsonResponse(
+    {
+      code: 50001,
+      message: "详情读取失败",
+      request_id: "detail-request-01",
+    },
+    500,
+  ),
+);
+await flush();
+const detailError = element("#t04-error").textContent;
+
+rosterBody.dispatch("click", { target: detailTrigger });
+fetchRequests.at(-1).resolve(
+  jsonResponse({
+    code: 0,
+    data: {
+      student_id: 7,
+      student_no: "DETAIL-7",
+      name: "请求编号学生",
+      binding: { bound: true },
+      consent: { granted: true },
+      classes: [],
+      templates: [],
+      timeline: [],
+    },
+  }),
+);
+await flush();
+
+const drawer = element("#student-detail-drawer");
+const unbind = actionButton("unbind", "解除绑定");
+drawer.append(unbind);
+element("#t04-reason").value = "身份信息需要复核";
+drawer.dispatch("click", { target: unbind });
+
+const lifecycleRequest = fetchRequests.at(-1);
+lifecycleRequest.resolve(
+  jsonResponse(
+    {
+      code: 50002,
+      message: "解除绑定失败",
+      request_id: "lifecycle-request-01",
+    },
+    500,
+  ),
+);
+await flush();
+
+console.log(
+  JSON.stringify({
+    detailError,
+    actionMessage: element("#t04-action-message").textContent,
+    lifecyclePath: lifecycleRequest.path,
+  }),
+);
+"""
+    )
+
+    assert result["detailError"] == "详情读取失败\n请求编号：detail-request-01"
+    assert result["actionMessage"] == (
+        "解除绑定失败\n请求编号：lifecycle-request-01"
+    )
+    assert result["lifecyclePath"] == (
+        "/api/v1/classes/1/students/7/unbind"
+    )
+
+
+def test_t04_lifecycle_actions_lock_as_a_group_until_refresh_finishes():
+    result = _run_classes_interaction_module(
+        """
+fetchRequests[0].resolve(jsonResponse({ code: 0, data: [] }));
+await flush();
+
+const rosterRows = [
+  {
+    student_id: 7,
+    student_no: "DETAIL-7",
+    name: "并发学生",
+    bound: true,
+    consent_granted: true,
+    template_status: "active",
+    active_template_count: 1,
+  },
+];
+const rosterPromise = classesModule.loadRoster(1);
+fetchRequests.at(-1).resolve(jsonResponse({ code: 0, data: rosterRows }));
+await rosterPromise;
+
+const rosterBody = element("#roster-body");
+const detailTrigger = new FakeNode();
+detailTrigger.dataset.rosterAction = "detail";
+detailTrigger.dataset.studentId = "7";
+
+const drawer = element("#student-detail-drawer");
+const drawerContent = element("#t04-content");
+drawer.append(drawerContent);
+drawerContent.append(
+  element("#t04-templates"),
+  element("#t04-timeline"),
+  element("#t04-action-message"),
+);
+rosterBody.dispatch("click", { target: detailTrigger });
+
+const detail = {
+  student_id: 7,
+  student_no: "DETAIL-7",
+  name: "并发学生",
+  binding: { bound: true },
+  consent: { granted: true },
+  classes: [],
+  templates: [
+    {
+      id: 11,
+      status: "active",
+      model_version: "mock-v1",
+    },
+  ],
+  timeline: [],
+};
+fetchRequests.at(-1).resolve(jsonResponse({ code: 0, data: detail }));
+await flush();
+
+const unbind = actionButton("unbind", "解除绑定");
+const reEnrollment = actionButton("re-enrollment", "重新采集");
+const alreadyDisabled = actionButton("activate", "原已禁用");
+alreadyDisabled.disabled = true;
+drawer.append(unbind, reEnrollment, alreadyDisabled);
+element("#t04-reason").value = "身份信息需要复核";
+
+drawer.dispatch("click", { target: unbind });
+await flush(2);
+const firstLifecycleRequest = fetchRequests.at(-1);
+const actionRequests = () =>
+  fetchRequests.filter(
+    (request) =>
+      request.options.method === "POST" &&
+      request.path.includes("/students/7/"),
+  );
+
+const pendingControls = drawer.querySelectorAll("[data-t04-action]");
+if (
+  actionRequests().length !== 1 ||
+  pendingControls.some((control) => !control.disabled)
+) {
+  throw new Error(
+    `Expected one locked lifecycle request, received ${JSON.stringify({
+      requests: actionRequests().map((request) => request.path),
+      controls: pendingControls.map((control) => ({
+        label: control.textContent,
+        disabled: control.disabled,
+      })),
+    })}`,
+  );
+}
+
+drawer.dispatch("click", { target: reEnrollment });
+await flush(2);
+if (actionRequests().length !== 1) {
+  throw new Error(
+    `A second lifecycle action fired while the first was pending: ${JSON.stringify(
+      actionRequests().map((request) => request.path),
+    )}`,
+  );
+}
+
+firstLifecycleRequest.resolve(
+  jsonResponse({ code: 0, data: { student_id: 7 } }),
+);
+await flush(2);
+const rosterReload = fetchRequests.at(-1);
+if (!rosterReload.path.endsWith("/api/v1/classes/1/roster")) {
+  throw new Error(`Expected roster reload, received ${rosterReload.path}`);
+}
+if (
+  drawer
+    .querySelectorAll("[data-t04-action]")
+    .some((control) => !control.disabled)
+) {
+  throw new Error("Lifecycle controls unlocked before the roster reload finished");
+}
+
+rosterReload.resolve(jsonResponse({ code: 0, data: rosterRows }));
+await flush(2);
+const detailRefresh = fetchRequests.at(-1);
+if (!detailRefresh.path.endsWith("/api/v1/classes/1/students/7")) {
+  throw new Error(`Expected detail refresh, received ${detailRefresh.path}`);
+}
+if (
+  drawer
+    .querySelectorAll("[data-t04-action]")
+    .some((control) => !control.disabled)
+) {
+  throw new Error("Lifecycle controls unlocked before the detail refresh finished");
+}
+
+detailRefresh.resolve(
+  jsonResponse({
+    code: 0,
+    data: {
+      ...detail,
+      templates: [
+        {
+          id: 12,
+          status: "inactive",
+          model_version: "mock-v1",
+        },
+      ],
+    },
+  }),
+);
+await flush(8);
+
+const finalControls = drawer
+  .querySelectorAll("[data-t04-action]")
+  .map((control) => ({
+    label: control.textContent,
+    disabled: control.disabled,
+  }));
+console.log(
+  JSON.stringify({
+    requestCount: actionRequests().length,
+    finalControls,
+    actionMessage: element("#t04-action-message").textContent,
+  }),
+);
+"""
+    )
+
+    assert result["requestCount"] == 1
+    assert result["actionMessage"] == "操作已保存，状态已同步。"
+    assert {item["label"] for item in result["finalControls"]} == {
+        "解除绑定",
+        "重新采集",
+        "原已禁用",
+        "启用",
+    }
+    assert {
+        item["label"]
+        for item in result["finalControls"]
+        if item["disabled"]
+    } == {"原已禁用"}
 
 
 def test_placeholder_class_shows_selection_prompt_in_empty_roster():

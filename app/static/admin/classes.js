@@ -12,6 +12,7 @@ const state = {
   roster: [],
   detail: null,
   detailStudentId: null,
+  detailActionPending: false,
   rosterRequest: 0,
 };
 
@@ -101,21 +102,38 @@ function setRosterEmptyState(hasClass) {
   }
 }
 
-function setDrawerMessage(message = "", success = false) {
+function drawerFeedback(message, requestId = "") {
+  return requestId ? `${message}\n请求编号：${requestId}` : message;
+}
+
+function setDrawerMessage(message = "", success = false, requestId = "") {
   if (!drawerActionMessage) {
     return;
   }
-  drawerActionMessage.textContent = message;
+  drawerActionMessage.textContent = drawerFeedback(message, requestId);
   drawerActionMessage.hidden = !message;
   drawerActionMessage.classList.toggle("is-success", success);
 }
 
-function setDrawerError(message = "") {
+function setDrawerError(message = "", requestId = "") {
   if (!drawerError) {
     return;
   }
-  drawerError.textContent = message;
+  drawerError.textContent = drawerFeedback(message, requestId);
   drawerError.hidden = !message;
+}
+
+function setDetailActionsPending(pending) {
+  const controls = drawer?.querySelectorAll("[data-t04-action]") || [];
+  controls.forEach((control) => {
+    if (pending) {
+      control.dataset.t04PreviouslyDisabled = control.disabled ? "true" : "false";
+      control.disabled = true;
+    } else {
+      control.disabled = control.dataset.t04PreviouslyDisabled === "true";
+      delete control.dataset.t04PreviouslyDisabled;
+    }
+  });
 }
 
 function openDialog(id) {
@@ -465,7 +483,7 @@ async function openStudentDetail(studentId) {
       drawerContent.hidden = false;
     }
   } catch (error) {
-    setDrawerError(error.message);
+    setDrawerError(error.message, error.requestId);
   } finally {
     if (drawerLoading) {
       drawerLoading.hidden = true;
@@ -513,6 +531,9 @@ function studentLifecyclePath(action, student, templateId = null) {
 
 async function performDetailAction(trigger) {
   const action = trigger.dataset.t04Action;
+  if (state.detailActionPending) {
+    return;
+  }
   const student = state.roster.find(
     (item) => item.student_id === Number(state.detailStudentId),
   );
@@ -541,6 +562,8 @@ async function performDetailAction(trigger) {
 
   setDrawerError();
   setDrawerMessage();
+  state.detailActionPending = true;
+  setDetailActionsPending(true);
   setPending(trigger, true);
   try {
     const templateId = trigger.dataset.templateId
@@ -566,9 +589,11 @@ async function performDetailAction(trigger) {
       await refreshStudentDetail(student.student_id);
     }
   } catch (error) {
-    setDrawerMessage(error.message);
+    setDrawerMessage(error.message, false, error.requestId);
   } finally {
     setPending(trigger, false);
+    state.detailActionPending = false;
+    setDetailActionsPending(false);
   }
 }
 
@@ -586,7 +611,7 @@ async function refreshStudentDetail(studentId) {
       drawerContent.hidden = false;
     }
   } catch (error) {
-    setDrawerError(error.message);
+    setDrawerError(error.message, error.requestId);
   }
 }
 
