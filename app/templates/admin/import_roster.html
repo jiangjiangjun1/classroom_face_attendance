@@ -1,0 +1,235 @@
+{% extends "admin/base.html" %}
+
+{% block title %}导入班级名单{% endblock %}
+{% block page_title %}导入班级名单{% endblock %}
+
+{% block content %}
+<style>
+  .import-page {
+    display: grid;
+    max-width: 920px;
+    gap: 20px;
+  }
+
+  .import-hero h2 {
+    margin: 7px 0;
+    font-size: 25px;
+    line-height: 1.2;
+  }
+
+  .import-hero p {
+    max-width: 640px;
+    margin: 0;
+    color: var(--muted);
+    line-height: 1.75;
+  }
+
+  .import-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1.25fr) minmax(230px, 0.75fr);
+    gap: 16px;
+  }
+
+  .import-card,
+  .import-guide {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background: var(--paper);
+    box-shadow: 0 12px 34px rgba(18, 41, 67, 0.07);
+  }
+
+  .import-card {
+    padding: 24px;
+  }
+
+  .import-card h3,
+  .import-guide h3 {
+    margin: 0 0 8px;
+    font-size: 15px;
+  }
+
+  .import-card > p,
+  .import-guide p {
+    margin: 0 0 20px;
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 1.7;
+  }
+
+  .import-form {
+    display: grid;
+    gap: 15px;
+  }
+
+  .field {
+    display: grid;
+    gap: 8px;
+    font-size: 11px;
+    font-weight: 650;
+  }
+
+  .field select,
+  .field input {
+    width: 100%;
+    min-height: 42px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    outline: none;
+    background: var(--paper);
+    font-size: 12px;
+    font-weight: 400;
+  }
+
+  .field select:focus,
+  .field input:focus {
+    border-color: var(--teal);
+    box-shadow: var(--ring);
+  }
+
+  .import-guide {
+    align-content: start;
+    padding: 24px;
+    background:
+      linear-gradient(155deg, rgba(231, 245, 242, 0.82), rgba(255, 255, 255, 0.96) 58%),
+      var(--paper);
+  }
+
+  .import-guide ol {
+    display: grid;
+    gap: 13px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .import-guide li {
+    display: flex;
+    gap: 10px;
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 1.65;
+  }
+
+  .import-guide li span {
+    display: grid;
+    width: 23px;
+    height: 23px;
+    flex: 0 0 23px;
+    place-items: center;
+    border-radius: 50%;
+    color: var(--teal);
+    background: var(--teal-soft);
+    font-size: 9px;
+    font-weight: 700;
+  }
+
+  #import-loading {
+    color: var(--muted);
+    font-size: 10px;
+  }
+
+  #import-loading[hidden],
+  #import-result[hidden] {
+    display: none;
+  }
+
+  #import-result {
+    margin-top: 16px;
+    padding: 15px;
+    border: 1px solid rgba(15, 118, 110, 0.22);
+    border-radius: 11px;
+    color: var(--green);
+    background: #ECFDF3;
+    font-size: 11px;
+    line-height: 1.7;
+  }
+
+  #import-result.is-error {
+    border-color: rgba(180, 35, 24, 0.22);
+    color: var(--red);
+    background: #FFF8F7;
+  }
+
+  #import-result a {
+    display: inline-block;
+    margin-top: 9px;
+    color: var(--teal);
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .back-link {
+    width: fit-content;
+    color: var(--teal);
+    font-size: 10px;
+    font-weight: 650;
+  }
+
+  @media (max-width: 760px) {
+    .import-layout {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
+
+<div class="import-page" id="roster-import-page">
+  <section class="import-hero">
+    <span class="eyebrow">Excel 批量导入</span>
+    <h2>一次导入整班名单</h2>
+    <p>上传 .xlsx 文件，第一行需包含“学号”和“姓名”。系统会保留已有名单，导入失败时当前班级不会发生变更。</p>
+  </section>
+
+  <div class="import-layout">
+    <section class="import-card">
+      <h3>选择班级与文件</h3>
+      <p>客户端不会手动设置 multipart Content-Type，由浏览器与同源请求协同完成上传。</p>
+      <form
+        class="import-form"
+        id="roster-import-form"
+        enctype="multipart/form-data"
+        method="post"
+        novalidate
+      >
+        <label class="field">
+          <span>目标班级</span>
+          <select id="import-class-selector" name="class_id" required>
+            <option value="">请选择班级</option>
+            {% for class_group in classes %}
+              <option
+                value="{{ class_group.id }}"
+                {% if request.args.get("class_id", type="int") == class_group.id %}selected{% endif %}
+              >
+                {{ class_group.name }} · {{ class_group.class_code }}
+              </option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="field">
+          <span>Excel 名单</span>
+          <input id="roster-import-file" name="file" type="file" accept=".xlsx" required>
+        </label>
+        <span id="import-loading" role="status" hidden>正在校验并导入名单…</span>
+        <button class="button button--primary" type="submit">开始导入</button>
+      </form>
+      <div id="import-result" role="status" aria-live="polite" hidden></div>
+    </section>
+
+    <aside class="import-guide" aria-labelledby="import-guide-title">
+      <h3 id="import-guide-title">文件约定</h3>
+      <p>导入是可恢复的批量操作，错误会直接展示服务端返回信息。</p>
+      <ol>
+        <li><span>01</span>使用 .xlsx 格式，不要上传 .xls 或 CSV。</li>
+        <li><span>02</span>表头必须包含“学号”和“姓名”。</li>
+        <li><span>03</span>同一文件中的学号不能重复。</li>
+        <li><span>04</span>成功后返回当前班级并刷新学生名单。</li>
+      </ol>
+    </aside>
+  </div>
+
+  <a class="back-link" href="/admin/classes">← 返回班级名单</a>
+</div>
+
+<script type="module" src="{{ url_for('static', filename='admin/classes.js') }}"></script>
+{% endblock %}

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+from datetime import timedelta
 from functools import wraps
 
 from flask import Blueprint, g, redirect, render_template, request, session, url_for
 
 from .extensions import db
-from .models import Teacher
+from .models import AttendanceTask, ClassGroup, Teacher, utcnow
 from .security import get_csrf_token
+from .services.attendance import attendance_rows, task_state
 
 
 bp = Blueprint("web", __name__, url_prefix="/admin")
@@ -51,10 +53,100 @@ def prevent_web_page_caching(response):
     return response
 
 
+def _dashboard_snapshot(teacher_id: int) -> dict:
+    tasks = (
+        db.session.execute(
+            db.select(AttendanceTask)
+            .filter_by(teacher_id=teacher_id)
+            .order_by(AttendanceTask.start_at.desc())
+        )
+        .scalars()
+        .all()
+    )
+    week_start = utcnow() - timedelta(days=7)
+    week_tasks = [task for task in tasks if task.start_at >= week_start]
+    week_rows = {task.id: attendance_rows(task.id) for task in week_tasks}
+    recent = tasks[:6]
+    recent_rows = {
+        task.id: week_rows.get(task.id) or attendance_rows(task.id)
+        for task in recent
+    }
+    all_week_rows = [row for rows in week_rows.values() for row in rows]
+    return {
+        "metrics": {
+            "task_count": len(week_tasks),
+            "student_count": len(
+                {row["student_id"] for row in all_week_rows}
+            ),
+            "recognition_failed": sum(
+                row["status"] == "recognition_failed"
+                for row in all_week_rows
+            ),
+            "unregistered": sum(
+                row["status"]
+                in {"unregistered", "consent_missing", "template_unavailable"}
+                for row in all_week_rows
+            ),
+        },
+        "recent": [
+            {
+                "task": task,
+                "state": task_state(task, utcnow()),
+                "rows": recent_rows[task.id],
+            }
+            for task in recent
+        ],
+    }
+
+
+def _teacher_classes(teacher_id: int) -> list[ClassGroup]:
+    return (
+        db.session.execute(
+            db.select(ClassGroup)
+            .filter_by(teacher_id=teacher_id, is_active=True)
+            .order_by(ClassGroup.created_at.desc())
+        )
+        .scalars()
+        .all()
+    )
+
+
 @bp.get("/", strict_slashes=False)
 @web_login_required
 def dashboard():
-    return render_template("admin/base.html", active_page="dashboard")
+    return render_template(
+        "admin/dashboard.html",
+        active_page="dashboard",
+        **_dashboard_snapshot(g.teacher.id),
+    )
+
+
+@bp.get("/classes")
+@web_login_required
+def classes_page():
+    classes = _teacher_classes(g.teacher.id)
+    try:
+        selected_class_id = int(request.args.get("class_id", ""))
+    except (TypeError, ValueError):
+        selected_class_id = None
+    if selected_class_id not in {item.id for item in classes}:
+        selected_class_id = classes[0].id if classes else None
+    return render_template(
+        "admin/classes.html",
+        active_page="classes",
+        classes=classes,
+        selected_class_id=selected_class_id,
+    )
+
+
+@bp.get("/classes/import")
+@web_login_required
+def import_roster_page():
+    return render_template(
+        "admin/import_roster.html",
+        active_page="classes",
+        classes=_teacher_classes(g.teacher.id),
+    )
 
 
 @bp.get("/login")

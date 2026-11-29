@@ -1,0 +1,718 @@
+{% extends "admin/base.html" %}
+
+{% block title %}班级名单{% endblock %}
+{% block page_title %}班级名单{% endblock %}
+
+{% block content %}
+<style>
+  .classes-page {
+    display: grid;
+    gap: 20px;
+  }
+
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    clip-path: inset(50%);
+  }
+
+  .classes-hero {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 20px;
+  }
+
+  .classes-hero h2 {
+    margin: 7px 0;
+    font-size: 25px;
+    line-height: 1.2;
+  }
+
+  .classes-hero p {
+    margin: 0;
+    color: var(--muted);
+  }
+
+  .hero-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 9px;
+  }
+
+  .button--secondary {
+    color: var(--teal);
+    border-color: rgba(15, 118, 110, 0.22);
+    background: var(--paper);
+  }
+
+  .button--secondary:hover:not(:disabled) {
+    background: var(--teal-soft);
+  }
+
+  .button--danger {
+    color: var(--red);
+    border-color: rgba(180, 35, 24, 0.2);
+    background: #FFF8F7;
+  }
+
+  .button--danger:hover:not(:disabled) {
+    background: #FEF3F2;
+  }
+
+  .button--small {
+    min-height: 31px;
+    padding: 6px 10px;
+    font-size: 10px;
+  }
+
+  .class-toolbar {
+    display: grid;
+    grid-template-columns: minmax(220px, 1fr) minmax(280px, 1.3fr) auto;
+    align-items: end;
+    gap: 14px;
+    padding: 17px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background: var(--paper);
+    box-shadow: 0 8px 26px rgba(18, 41, 67, 0.05);
+  }
+
+  .inline-form {
+    display: grid;
+    grid-template-columns: 1fr 1fr auto;
+    align-items: end;
+    gap: 9px;
+  }
+
+  .field select,
+  .field textarea,
+  .field input {
+    width: 100%;
+    min-height: 40px;
+    padding: 9px 11px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    outline: none;
+    background: var(--paper);
+    font-size: 12px;
+    font-weight: 400;
+  }
+
+  .field textarea {
+    min-height: 88px;
+    resize: vertical;
+    line-height: 1.6;
+  }
+
+  .field select:focus,
+  .field textarea:focus,
+  .field input:focus {
+    border-color: var(--teal);
+    box-shadow: var(--ring);
+  }
+
+  .roster-panel {
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background: var(--paper);
+    box-shadow: 0 12px 34px rgba(18, 41, 67, 0.07);
+  }
+
+  .roster-panel__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 18px 20px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .roster-panel__head h3 {
+    margin: 0;
+    font-size: 15px;
+  }
+
+  .roster-panel__head p {
+    margin: 4px 0 0;
+    color: var(--muted);
+    font-size: 10px;
+  }
+
+  .roster-count {
+    color: var(--muted);
+    font-size: 10px;
+  }
+
+  .table-scroll {
+    overflow-x: auto;
+  }
+
+  .roster-table {
+    width: 100%;
+    border-collapse: collapse;
+    white-space: nowrap;
+  }
+
+  .roster-table th,
+  .roster-table td {
+    padding: 13px 16px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    vertical-align: middle;
+  }
+
+  .roster-table th {
+    color: var(--muted);
+    background: #FAFCFD;
+    font-size: 10px;
+    font-weight: 650;
+    letter-spacing: 0.02em;
+  }
+
+  .roster-table td {
+    font-size: 11px;
+  }
+
+  .roster-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .roster-table tbody tr:hover {
+    background: #FCFDFE;
+  }
+
+  .student-cell strong,
+  .student-cell small {
+    display: block;
+  }
+
+  .student-cell strong {
+    margin-bottom: 3px;
+    font-size: 12px;
+  }
+
+  .student-cell small {
+    color: var(--muted);
+    font-size: 9px;
+  }
+
+  .state-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 8px;
+    border-radius: 999px;
+    font-size: 9px;
+    font-weight: 650;
+  }
+
+  .state-chip::before {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    content: "";
+  }
+
+  .state-chip--ok {
+    color: var(--green);
+    background: #ECFDF3;
+  }
+
+  .state-chip--warn {
+    color: var(--amber);
+    background: #FFFAEB;
+  }
+
+  .state-chip--off {
+    color: var(--muted);
+    background: var(--background);
+  }
+
+  .row-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+
+  .table-state {
+    padding: 42px 22px;
+    color: var(--muted);
+    text-align: center;
+  }
+
+  .table-state strong {
+    display: block;
+    margin-bottom: 6px;
+    color: var(--ink);
+    font-size: 13px;
+  }
+
+  .table-state[hidden],
+  .roster-row[hidden] {
+    display: none;
+  }
+
+  .loading-line {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .loading-line::before {
+    width: 13px;
+    height: 13px;
+    border: 2px solid var(--teal-soft);
+    border-top-color: var(--teal);
+    border-radius: 50%;
+    content: "";
+    animation: roster-spin 700ms linear infinite;
+  }
+
+  @keyframes roster-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  dialog {
+    width: min(520px, calc(100vw - 32px));
+    max-height: calc(100vh - 48px);
+    padding: 0;
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    color: var(--ink);
+    background: var(--paper);
+    box-shadow: 0 30px 90px rgba(16, 42, 67, 0.26);
+  }
+
+  dialog::backdrop {
+    background: rgba(16, 42, 67, 0.46);
+    backdrop-filter: blur(3px);
+  }
+
+  .dialog-panel {
+    padding: 22px;
+  }
+
+  .dialog-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 20px;
+  }
+
+  .dialog-head h2,
+  .dialog-head h3 {
+    margin: 0;
+    font-size: 18px;
+  }
+
+  .dialog-head p {
+    margin: 6px 0 0;
+    color: var(--muted);
+    font-size: 10px;
+  }
+
+  .dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 20px;
+  }
+
+  .dialog-form {
+    display: grid;
+    gap: 14px;
+  }
+
+  #student-detail-drawer {
+    width: min(660px, calc(100vw - 28px));
+    margin-right: 14px;
+    margin-left: auto;
+    border-radius: 20px 0 0 20px;
+  }
+
+  .detail-summary {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 9px;
+    margin: 0 0 20px;
+  }
+
+  .detail-summary div {
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: #FAFCFD;
+  }
+
+  .detail-summary dt {
+    margin-bottom: 5px;
+    color: var(--muted);
+    font-size: 9px;
+  }
+
+  .detail-summary dd {
+    margin: 0;
+    font-size: 11px;
+    font-weight: 650;
+  }
+
+  .detail-section {
+    margin-top: 20px;
+  }
+
+  .detail-section h4 {
+    margin: 0 0 9px;
+    font-size: 12px;
+  }
+
+  .template-list,
+  .timeline-list {
+    display: grid;
+    gap: 7px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .template-item,
+  .timeline-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 11px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+
+  .template-item small,
+  .timeline-item small {
+    color: var(--muted);
+    font-size: 9px;
+  }
+
+  .timeline-item {
+    align-items: flex-start;
+  }
+
+  .timeline-item strong,
+  .timeline-item small {
+    display: block;
+  }
+
+  .timeline-item strong {
+    margin-bottom: 3px;
+    font-size: 10px;
+  }
+
+  .detail-action-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 14px;
+  }
+
+  .drawer-message {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: 9px;
+    color: var(--red);
+    background: #FFF8F7;
+    font-size: 10px;
+  }
+
+  .drawer-message[hidden] {
+    display: none;
+  }
+
+  .drawer-message.is-success {
+    color: var(--green);
+    background: #ECFDF3;
+  }
+
+  .token-value {
+    display: block;
+    max-height: 140px;
+    overflow: auto;
+    padding: 12px;
+    border: 1px dashed rgba(15, 118, 110, 0.36);
+    border-radius: 10px;
+    color: var(--navy);
+    background: var(--teal-soft);
+    font-family: "SFMono-Regular", Consolas, monospace;
+    font-size: 10px;
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+
+  .muted-note {
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 1.65;
+  }
+
+  @media (max-width: 940px) {
+    .class-toolbar {
+      grid-template-columns: 1fr;
+    }
+
+    .inline-form {
+      grid-template-columns: 1fr 1fr;
+    }
+
+    .inline-form .button {
+      grid-column: 1 / -1;
+    }
+  }
+
+  @media (max-width: 700px) {
+    .classes-hero {
+      align-items: flex-start;
+      flex-direction: column;
+    }
+
+    .inline-form {
+      grid-template-columns: 1fr;
+    }
+
+    .inline-form .button {
+      grid-column: auto;
+    }
+
+    .detail-summary {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>
+
+<div
+  class="classes-page"
+  id="classes-page"
+  data-selected-class-id="{{ selected_class_id or '' }}"
+>
+  <section class="classes-hero">
+    <div>
+      <span class="eyebrow">名册与身份状态</span>
+      <h2>把每个学生放进正确的课堂</h2>
+      <p>维护班级名单、绑定状态与可用人脸模板。</p>
+    </div>
+    <div class="hero-actions">
+      <button class="button button--secondary" type="button" data-open-dialog="class-create-dialog">
+        新建班级
+      </button>
+      <a class="button button--primary" href="/admin/classes/import?class_id={{ selected_class_id or '' }}">
+        导入 Excel
+      </a>
+    </div>
+  </section>
+
+  <section class="class-toolbar" aria-label="班级与新增学生">
+    <label class="field">
+      <span>当前班级</span>
+      <select id="class-selector" name="class_id">
+        <option value="">请选择班级</option>
+        {% for class_group in classes %}
+          <option value="{{ class_group.id }}"{% if class_group.id == selected_class_id %} selected{% endif %}>
+            {{ class_group.name }} · {{ class_group.class_code }}
+          </option>
+        {% endfor %}
+      </select>
+    </label>
+
+    <form class="inline-form" id="roster-add-form" novalidate>
+      <label class="field">
+        <span>学号</span>
+        <input name="student_no" type="text" autocomplete="off" required>
+      </label>
+      <label class="field">
+        <span>姓名</span>
+        <input name="name" type="text" autocomplete="off" required>
+      </label>
+      <button class="button button--primary" type="submit">添加学生</button>
+    </form>
+
+    <span class="muted-note" id="class-loading" role="status">正在同步班级…</span>
+  </section>
+
+  <div id="classes-empty" class="table-state" hidden>
+    <strong>还没有可用班级</strong>
+    <span>先创建一个班级，再添加学生或导入 Excel 名单。</span>
+  </div>
+  <div id="classes-error" class="alert alert--error" role="alert" hidden>
+    <strong data-classes-error-message>班级加载失败</strong>
+  </div>
+
+  <section class="roster-panel" aria-labelledby="roster-title">
+    <header class="roster-panel__head">
+      <div>
+        <h3 id="roster-title">学生名单</h3>
+        <p>绑定、授权与人脸模板状态来自现有名册接口。</p>
+      </div>
+      <span class="roster-count" id="roster-count">0 名学生</span>
+    </header>
+    <div class="table-scroll">
+      <table class="roster-table" id="roster-table">
+        <thead>
+          <tr>
+            <th scope="col">学生</th>
+            <th scope="col">微信绑定</th>
+            <th scope="col">人脸授权</th>
+            <th scope="col">模板状态</th>
+            <th scope="col"><span class="visually-hidden">操作</span></th>
+          </tr>
+        </thead>
+        <tbody id="roster-body"></tbody>
+      </table>
+      <div class="table-state" id="roster-loading" role="status" hidden>
+        <span class="loading-line">正在加载学生名单…</span>
+      </div>
+      <div class="table-state" id="roster-empty" hidden>
+        <strong>当前班级还没有学生</strong>
+        <span>可以逐位添加，或通过 Excel 一次导入。</span>
+      </div>
+      <div class="table-state" id="roster-error" role="alert" hidden>
+        <strong>学生名单未加载</strong>
+        <span data-roster-error-message>请稍后重试。</span>
+      </div>
+    </div>
+  </section>
+</div>
+
+<dialog id="class-create-dialog" aria-labelledby="class-create-title">
+  <form class="dialog-panel dialog-form" id="class-create-form" novalidate>
+    <div class="dialog-head">
+      <div>
+        <span class="eyebrow">班级设置</span>
+        <h2 id="class-create-title">新建班级</h2>
+        <p>班级编号用于导入核对，创建后不可在页面修改。</p>
+      </div>
+      <button class="icon-button" type="button" data-close-dialog="class-create-dialog" aria-label="关闭">×</button>
+    </div>
+    <label class="field">
+      <span>班级编号</span>
+      <input name="class_code" type="text" maxlength="40" autocomplete="off" required>
+    </label>
+    <label class="field">
+      <span>班级名称</span>
+      <input name="name" type="text" maxlength="120" autocomplete="off" required>
+    </label>
+    <div class="dialog-actions">
+      <button class="button button--secondary" type="button" data-close-dialog="class-create-dialog">取消</button>
+      <button class="button button--primary" type="submit">创建班级</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="student-edit-dialog" aria-labelledby="student-edit-title">
+  <form class="dialog-panel dialog-form" id="student-edit-form" novalidate>
+    <div class="dialog-head">
+      <div>
+        <span class="eyebrow">名单维护</span>
+        <h2 id="student-edit-title">编辑学生姓名</h2>
+        <p>学号是稳定身份标识，页面仅允许修改姓名。</p>
+      </div>
+      <button class="icon-button" type="button" data-close-dialog="student-edit-dialog" aria-label="关闭">×</button>
+    </div>
+    <input name="student_id" type="hidden">
+    <label class="field">
+      <span>学号</span>
+      <input name="student_no" type="text" disabled>
+    </label>
+    <label class="field">
+      <span>姓名</span>
+      <input name="name" type="text" maxlength="80" autocomplete="off" required>
+    </label>
+    <div class="dialog-actions">
+      <button class="button button--secondary" type="button" data-close-dialog="student-edit-dialog">取消</button>
+      <button class="button button--primary" type="submit">保存姓名</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="token-dialog" aria-labelledby="token-dialog-title">
+  <div class="dialog-panel">
+    <div class="dialog-head">
+      <div>
+        <span class="eyebrow">一次性注册凭证</span>
+        <h2 id="token-dialog-title">学生注册令牌</h2>
+        <p>令牌只显示一次，请通过安全渠道交给学生。</p>
+      </div>
+      <button class="icon-button" type="button" data-close-dialog="token-dialog" aria-label="关闭">×</button>
+    </div>
+    <code class="token-value" id="token-value"></code>
+    <p class="muted-note" id="token-expiry"></p>
+    <div class="dialog-actions">
+      <button class="button button--secondary" type="button" id="copy-token">复制令牌</button>
+      <button class="button button--primary" type="button" data-close-dialog="token-dialog">完成</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog
+  id="student-detail-drawer"
+  class="student-detail-drawer"
+  aria-labelledby="student-detail-title"
+>
+  <div class="dialog-panel">
+    <div class="dialog-head">
+      <div>
+        <span class="eyebrow">T04 · 学生详情</span>
+        <h2 id="student-detail-title">学生状态与操作</h2>
+        <p id="student-detail-subtitle">正在读取身份与模板信息…</p>
+      </div>
+      <button class="icon-button" type="button" data-close-dialog="student-detail-drawer" aria-label="关闭学生详情">×</button>
+    </div>
+
+    <div id="t04-loading" role="status" class="loading-line">正在加载学生详情…</div>
+    <div id="t04-error" class="drawer-message" role="alert" hidden></div>
+    <div id="t04-content" hidden>
+      <dl class="detail-summary" id="t04-summary"></dl>
+
+      <section class="detail-section" aria-labelledby="t04-templates-title">
+        <h4 id="t04-templates-title">人脸模板</h4>
+        <ul class="template-list" id="t04-templates"></ul>
+      </section>
+
+      <section class="detail-section" aria-labelledby="t04-timeline-title">
+        <h4 id="t04-timeline-title">最近操作</h4>
+        <ol class="timeline-list" id="t04-timeline"></ol>
+      </section>
+
+      <section class="detail-section" aria-labelledby="t04-actions-title">
+        <h4 id="t04-actions-title">需要复核的操作</h4>
+        <form id="t04-action-form" novalidate>
+          <label class="field">
+            <span>操作原因（必填，最多 120 字）</span>
+            <textarea id="t04-reason" name="reason" maxlength="120" required></textarea>
+          </label>
+          <div class="detail-action-bar">
+            <button class="button button--secondary button--small" type="button" data-t04-action="unbind">
+              解除绑定
+            </button>
+            <button class="button button--secondary button--small" type="button" data-t04-action="re-enrollment">
+              重新采集
+            </button>
+          </div>
+        </form>
+        <div id="t04-action-message" class="drawer-message" role="status" hidden></div>
+        <p class="muted-note">
+          解除绑定、停用模板和重新采集会要求填写原因，并在提交前二次确认。
+        </p>
+      </section>
+    </div>
+  </div>
+</dialog>
+
+<script type="module" src="{{ url_for('static', filename='admin/classes.js') }}"></script>
+{% endblock %}
