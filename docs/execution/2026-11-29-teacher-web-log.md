@@ -160,7 +160,7 @@ from openpyxl import load_workbook
 from pathlib import Path
 
 path = Path(
-    ".playwright-cli/"
+    "/tmp/classroom-face-task9.RYx8aP/playwright-cli-artifacts/"
     "考勤-1-uFxXJQlWUPfQGKKl6cH9p4ZlKVNPdgZM.xlsx"
 )
 workbook = load_workbook(path, read_only=True, data_only=True)
@@ -245,3 +245,41 @@ privacy settings` as a future requirement.
 
 Task 9 implementation evidence is complete. Review status is pending controller
 review; this log is not a review approval.
+
+## Task 9 documentation fixes
+
+The review findings were addressed without changing application code or tests:
+
+- Replaced the sequential check-in list with the observable route/service
+  precedence. The revised contract records request-shape checks before task
+  lookup, terminal idempotency replay before task-state re-evaluation, and image
+  content validation before model/template checks.
+- Documented the results roster rule in `docs/API.md` and `README.md`: current
+  active memberships plus memberships inactive only after task creation;
+  memberships already inactive at task creation are excluded.
+- Corrected the workbook validation command to the persisted browser artifact at
+  `/tmp/classroom-face-task9.RYx8aP/playwright-cli-artifacts/`.
+- Removed the claim that XLSX includes summary tallies. The contract now states
+  that the workbook has one header and one row per included student.
+- Documented roster import reactivation: inactive memberships are reactivated and
+  counted as imported, while existing active memberships are skipped.
+
+Read-only consistency evidence:
+
+- An inline Python assertion check compared the corrected documentation with the
+  check-in route/service order, the attendance-results roster predicate, the
+  roster-import reactivation branch, and the exporter layout.
+- `git diff --check` completed with exit code 0 and no output.
+- The existing workbook artifact at
+  `/tmp/classroom-face-task9.RYx8aP/playwright-cli-artifacts/考勤-1-uFxXJQlWUPfQGKKl6cH9p4ZlKVNPdgZM.xlsx`
+  was reopened read-only. Its `考勤结果` sheet has 18 columns and 3 rows: one
+  header plus the observed `present/manual` and `consent_missing` student rows.
+
+Observed consistency result:
+
+```text
+PASS: check-in precedence, roster scope, import reactivation, XLSX shape, and persisted artifact agree with documentation
+```
+
+The browser smoke was not rerun for this documentation-only fix; the evidence
+above cites the existing browser artifacts and the previously observed checks.

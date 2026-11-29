@@ -231,7 +231,10 @@ missing membership returns `10004`, HTTP `404`. Success writes
 Multipart field `file` must be an `.xlsx` workbook. The active sheet's first row
 must contain headers `学号` and `姓名`; extra columns are ignored.
 
-- Existing rows are skipped.
+- An existing active membership is skipped and counted in `skipped`.
+- An existing inactive membership is reactivated (`is_active=true` and
+  `inactive_at=null`) and counted in `imported`.
+- A student without an existing membership is added and counted in `imported`.
 - A different existing name for a student number fails the request.
 - Duplicate student numbers within the file fail the request.
 - Validation errors preserve the previous roster.
@@ -519,27 +522,46 @@ Multipart fields:
 
 Required header: `Idempotency-Key`, 1-64 characters.
 
-The server checks in this order:
+The observable route/service precedence is:
 
 1. student Session;
-2. task existence and server-derived state;
-3. active roster membership;
-4. current consent;
-5. compatible active template;
-6. idempotency claim and image safety;
-7. face match and transactional write.
+2. non-empty `public_id`, a present `Idempotency-Key` of at most 64 characters,
+   and a present non-empty `image` upload;
+3. task existence by `public_id`;
+4. a completed idempotency result for the same task, student, and key is
+   returned; an unexpired pending request is waited on;
+5. server-derived task state;
+6. active roster membership;
+7. current consent;
+8. image content safety, including format, size, and dimensions;
+9. face-model configuration and availability;
+10. at least one active template compatible with the model;
+11. idempotency and existing-record checks repeated after template availability;
+12. idempotency claim, template decryption, face match, and transactional write.
 
-The same key returns the original terminal result. A different concurrent request
-may return `20006` while the original is still processing. Successful check-in
-writes `attendance.checkin`; failed image validation and recognition attempts
-retain only attempt metadata, never the image.
+The request-shape checks in step 2 occur before task lookup. A terminal
+idempotency result in step 4 is replayed before task state, roster, consent,
+image, model, or template checks are repeated, so the same key returns the
+original result even if the task has since closed. A different concurrent request
+may return `20006` while the original is still processing. Image content
+validation in step 8 occurs before model and template checks: an invalid image
+therefore returns `40001` before an unavailable model or missing compatible
+template. Successful check-in writes `attendance.checkin`; failed image
+validation and recognition attempts retain only attempt metadata, never the
+image.
 
 ## Results, corrections, and export
 
 ### `GET /api/v1/tasks/<task_id>/attendance`
 
-Teacher-only result view. It returns every active roster student and summary
-counts for:
+Teacher-only result view. Its task-time roster snapshot rule includes every
+currently active membership plus every membership that became inactive after the
+task was created. It excludes memberships that were already inactive at task
+creation (`inactive_at <= task.created_at`). This keeps students removed after
+the task in its results; changes made after task creation can still affect the
+currently active part of the row set.
+
+The response returns summary counts for:
 
 - `present`
 - `absent`
@@ -581,9 +603,10 @@ status, student ID, and the redacted reason.
 ### `GET /api/v1/tasks/<task_id>/export`
 
 Teacher-only XLSX download. The workbook is generated server-side from the same
-full-roster results as the page, including all statuses and tallies. Filenames
-contain the task ID and public ID. User-controlled text is written as plain text
-to prevent spreadsheet formula injection. Downloading writes
+task-time roster rows as the results page. It contains one header row
+and one data row per included student; it does not contain summary or tally rows.
+Filenames contain the task ID and public ID. User-controlled text is written as
+plain text to prevent spreadsheet formula injection. Downloading writes
 `attendance.exported`.
 
 ## Audit

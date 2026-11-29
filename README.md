@@ -31,6 +31,12 @@ chain and serves local CSS and JavaScript modules without an external CDN.
 | Audit | `/admin/audit` | Teacher-scoped audit filters and visible privacy requests. |
 | Task index | `/admin/tasks` | Redirects to `/admin`. |
 
+Task detail and XLSX export use the task-time roster snapshot rule. Results
+include current active memberships plus memberships that became inactive after
+the task was created, and exclude memberships already inactive at task creation.
+The workbook has one header row and one data row per included student; result
+summary counts appear on the page and JSON response, not as workbook tally rows.
+
 T04 is implemented. The `/admin/classes` student detail drawer shows redacted
 binding, consent, template, model-version, class, and audit-timeline metadata and
 supports reason-required unbind, activate, deactivate, and re-enrollment actions.
