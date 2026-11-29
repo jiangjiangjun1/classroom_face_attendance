@@ -31,7 +31,10 @@ def _parse_datetime(value: str | None, field: str) -> datetime | None:
         raise ValueError(f"{field} 格式无效") from exc
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValueError(f"{field} 必须包含时区")
-    return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    try:
+        return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError(f"{field} 格式无效") from exc
 
 
 def _audit_data(audit: AuditLog) -> dict:
@@ -137,6 +140,8 @@ def _list_audit():
     try:
         start_at = _parse_datetime(request.args.get("start_at"), "start_at")
         end_at = _parse_datetime(request.args.get("end_at"), "end_at")
+        if start_at and end_at and start_at > end_at:
+            raise ValueError("start_at 不能晚于 end_at")
     except ValueError as exc:
         return json_response(10001, str(exc), http_status=400)
     rows = _visible_audit_rows(

@@ -50,20 +50,43 @@ const privacyError = document.querySelector("#privacy-error");
 const auditCount = document.querySelector("#audit-row-count");
 const privacyCount = document.querySelector("#privacy-row-count");
 const knownEventTypes = new Set();
+const globalErrors = new Map();
+let auditRequestSequence = 0;
+let privacyRequestSequence = 0;
 
-function showGlobalError(message, requestId = "") {
+function renderGlobalError() {
   const region = document.querySelector("#error-region");
   const label = region?.querySelector("[data-error-message]");
   const requestLabel = region?.querySelector("#error-request-id");
   if (!region || !label) {
     return;
   }
-  label.textContent = message || "请求未完成，请稍后重试。";
+  const current = [...globalErrors.values()].at(-1);
+  if (!current) {
+    region.hidden = true;
+    return;
+  }
+  label.textContent = current.message;
   if (requestLabel) {
-    requestLabel.textContent = requestId ? `请求编号：${requestId}` : "";
-    requestLabel.hidden = !requestId;
+    requestLabel.textContent = current.requestId
+      ? `请求编号：${current.requestId}`
+      : "";
+    requestLabel.hidden = !current.requestId;
   }
   region.hidden = false;
+}
+
+function showGlobalError(message, requestId = "", source = "page") {
+  globalErrors.set(source, {
+    message: message || "请求未完成，请稍后重试。",
+    requestId,
+  });
+  renderGlobalError();
+}
+
+function clearGlobalError(source = "page") {
+  globalErrors.delete(source);
+  renderGlobalError();
 }
 
 async function requestData(path) {
@@ -292,33 +315,55 @@ function auditPath() {
 }
 
 async function loadAudit() {
+  auditRequestSequence += 1;
+  const requestSequence = auditRequestSequence;
   setAuditState({ loading: true });
   try {
     const rows = await requestData(auditPath());
+    if (requestSequence !== auditRequestSequence) {
+      return false;
+    }
     updateEventOptions(rows);
     renderAuditRows(rows);
     setAuditState({ empty: rows.length === 0 });
+    clearGlobalError("audit");
+    return true;
   } catch (error) {
+    if (requestSequence !== auditRequestSequence) {
+      return false;
+    }
     renderAuditRows([]);
     setAuditState({
       error: error.message || "审计日志加载失败，请稍后重试。",
     });
-    showGlobalError(error.message, error.requestId);
+    showGlobalError(error.message, error.requestId, "audit");
+    return false;
   }
 }
 
 async function loadPrivacy() {
+  privacyRequestSequence += 1;
+  const requestSequence = privacyRequestSequence;
   setPrivacyState({ loading: true });
   try {
     const rows = await requestData(PRIVACY_API);
+    if (requestSequence !== privacyRequestSequence) {
+      return false;
+    }
     renderPrivacyRows(rows);
     setPrivacyState({ empty: rows.length === 0 });
+    clearGlobalError("privacy");
+    return true;
   } catch (error) {
+    if (requestSequence !== privacyRequestSequence) {
+      return false;
+    }
     renderPrivacyRows([]);
     setPrivacyState({
       error: error.message || "隐私请求加载失败，请稍后重试。",
     });
-    showGlobalError(error.message, error.requestId);
+    showGlobalError(error.message, error.requestId, "privacy");
+    return false;
   }
 }
 
