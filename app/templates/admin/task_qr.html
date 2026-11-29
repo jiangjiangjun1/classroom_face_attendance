@@ -1,0 +1,54 @@
+<dialog class="task-dialog" id="task-qr-dialog" aria-labelledby="task-qr-title">
+  <div class="task-dialog-panel">
+    <div class="task-dialog-head">
+      <div>
+        <span class="eyebrow">T08 · 签到二维码</span>
+        <h2 id="task-qr-title">{{ task.course_name }}</h2>
+        <p>二维码只包含公开任务标识和签到路径。</p>
+      </div>
+      <button
+        class="task-icon-button"
+        type="button"
+        data-close-task-dialog="task-qr-dialog"
+        aria-label="关闭二维码"
+      >×</button>
+    </div>
+
+    <figure class="task-qr-figure">
+      <img
+        id="task-qr-image"
+        src="{{ url_for('web.task_qrcode', task_id=task.id) }}"
+        alt="{{ task.course_name }} 签到二维码"
+        width="320"
+        height="320"
+      >
+      <figcaption>
+        <strong>{{ task.class_group.name }}</strong>
+        <span>{{ start_display }} 至 {{ end_display }}</span>
+      </figcaption>
+    </figure>
+
+    <dl class="task-qr-meta">
+      <div>
+        <dt>公开任务 ID</dt>
+        <dd><code id="task-public-id">{{ task.public_id }}</code></dd>
+      </div>
+      <div>
+        <dt>签到路径</dt>
+        <dd><code id="task-checkin-path">/checkin/{{ task.public_id }}</code></dd>
+      </div>
+    </dl>
+
+    <div class="task-dialog-actions">
+      <button class="button task-secondary" type="button" id="copy-task-id">
+        复制任务 ID
+      </button>
+      <button class="button task-secondary" type="button" id="copy-checkin-path">
+        复制签到路径
+      </button>
+      <button class="button button--primary" type="button" id="print-task-qr">
+        打印二维码
+      </button>
+    </div>
+  </div>
+</dialog>

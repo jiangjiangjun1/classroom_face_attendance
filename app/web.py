@@ -1,9 +1,24 @@
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from functools import wraps
+from io import BytesIO
+from zoneinfo import ZoneInfo
 
-from flask import Blueprint, g, redirect, render_template, request, session, url_for
+import qrcode
+import qrcode.image.svg
+from flask import (
+    Blueprint,
+    Response,
+    abort,
+    g,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
 
 from .extensions import db
 from .models import AttendanceTask, ClassGroup, Teacher, utcnow
@@ -111,6 +126,29 @@ def _teacher_classes(teacher_id: int) -> list[ClassGroup]:
     )
 
 
+def _owned_task(teacher_id: int, task_id: int) -> AttendanceTask:
+    task = db.session.execute(
+        db.select(AttendanceTask).filter_by(
+            id=task_id,
+            teacher_id=teacher_id,
+        )
+    ).scalar_one_or_none()
+    if task is None:
+        abort(404)
+    return task
+
+
+def _display_time(value) -> str:
+    utc_value = (
+        value.replace(tzinfo=ZoneInfo("UTC"))
+        if value.tzinfo is None
+        else value.astimezone(ZoneInfo("UTC"))
+    )
+    return utc_value.astimezone(ZoneInfo("Asia/Shanghai")).strftime(
+        "%Y-%m-%d %H:%M"
+    )
+
+
 @bp.get("/", strict_slashes=False)
 @web_login_required
 def dashboard():
@@ -147,6 +185,51 @@ def import_roster_page():
         active_page="classes",
         classes=_teacher_classes(g.teacher.id),
     )
+
+
+@bp.get("/tasks/new")
+@web_login_required
+def task_new_page():
+    return render_template(
+        "admin/task_new.html",
+        active_page="tasks",
+        classes=_teacher_classes(g.teacher.id),
+    )
+
+
+@bp.get("/tasks/<int:task_id>")
+@web_login_required
+def task_detail_page(task_id: int):
+    task = _owned_task(g.teacher.id, task_id)
+    return render_template(
+        "admin/task_detail.html",
+        active_page="tasks",
+        task=task,
+        state=task_state(task, utcnow()),
+        start_display=_display_time(task.start_at),
+        end_display=_display_time(task.end_at),
+    )
+
+
+@bp.get("/tasks/<int:task_id>/qrcode")
+@web_login_required
+def task_qrcode(task_id: int):
+    task = _owned_task(g.teacher.id, task_id)
+    payload = json.dumps(
+        {
+            "public_id": task.public_id,
+            "checkin_path": f"/checkin/{task.public_id}",
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    buffer = BytesIO()
+    image = qrcode.make(
+        payload,
+        image_factory=qrcode.image.svg.SvgPathImage,
+    )
+    image.save(buffer)
+    return Response(buffer.getvalue(), mimetype="image/svg+xml")
 
 
 @bp.get("/login")
