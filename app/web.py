@@ -232,6 +232,12 @@ def task_qrcode(task_id: int):
     return Response(buffer.getvalue(), mimetype="image/svg+xml")
 
 
+@bp.get("/audit")
+@web_login_required
+def audit_page():
+    return render_template("admin/audit.html", active_page="audit")
+
+
 @bp.get("/login")
 def login():
     return render_template("admin/login.html")

@@ -1,0 +1,455 @@
+{% extends "admin/base.html" %}
+
+{% block title %}安全审计 · 课堂考勤{% endblock %}
+{% block page_title %}安全审计{% endblock %}
+
+{% block content %}
+<style>
+  .audit-page {
+    display: grid;
+    gap: 20px;
+  }
+
+  .audit-hero {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 22px;
+  }
+
+  .audit-hero h2 {
+    margin: 7px 0;
+    font-size: 26px;
+    line-height: 1.2;
+  }
+
+  .audit-hero p {
+    max-width: 760px;
+    margin: 0;
+    color: var(--muted);
+    line-height: 1.7;
+  }
+
+  .audit-summary {
+    display: flex;
+    gap: 8px;
+    flex: 0 0 auto;
+  }
+
+  .audit-summary__item {
+    min-width: 96px;
+    padding: 10px 13px;
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    background: var(--paper);
+  }
+
+  .audit-summary__item span,
+  .audit-summary__item strong {
+    display: block;
+  }
+
+  .audit-summary__item span {
+    color: var(--muted);
+    font-size: 9px;
+  }
+
+  .audit-summary__item strong {
+    margin-top: 4px;
+    font-size: 18px;
+  }
+
+  .audit-panel {
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background: var(--paper);
+    box-shadow: 0 12px 34px rgba(18, 41, 67, 0.07);
+  }
+
+  .audit-panel__head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 18px 20px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .audit-panel__head h3 {
+    margin: 0;
+    font-size: 15px;
+  }
+
+  .audit-panel__head p {
+    margin: 5px 0 0;
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 1.6;
+  }
+
+  .audit-filter-form {
+    display: grid;
+    grid-template-columns:
+      minmax(170px, 1.4fr)
+      minmax(145px, 0.9fr)
+      minmax(170px, 1fr)
+      minmax(170px, 1fr)
+      minmax(110px, 0.65fr)
+      auto;
+    align-items: end;
+    gap: 10px;
+    padding: 15px 20px;
+    border-bottom: 1px solid var(--border);
+    background: #FAFCFD;
+  }
+
+  .audit-field {
+    display: grid;
+    gap: 5px;
+    min-width: 0;
+    color: var(--muted);
+    font-size: 9px;
+    font-weight: 650;
+  }
+
+  .audit-field input,
+  .audit-field select {
+    width: 100%;
+    min-height: 36px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    outline: none;
+    color: var(--ink);
+    background: var(--paper);
+    font: inherit;
+    font-size: 10px;
+  }
+
+  .audit-field input:focus,
+  .audit-field select:focus {
+    border-color: var(--teal);
+    box-shadow: var(--ring);
+  }
+
+  .audit-filter-actions {
+    display: flex;
+    gap: 7px;
+  }
+
+  .audit-filter-actions button {
+    min-height: 36px;
+  }
+
+  .audit-table-scroll {
+    overflow-x: auto;
+  }
+
+  .audit-table {
+    width: 100%;
+    border-collapse: collapse;
+    white-space: nowrap;
+  }
+
+  .audit-table th,
+  .audit-table td {
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    vertical-align: top;
+  }
+
+  .audit-table th {
+    color: var(--muted);
+    background: #FAFCFD;
+    font-size: 9px;
+    font-weight: 650;
+    letter-spacing: 0.03em;
+  }
+
+  .audit-table td {
+    font-size: 10px;
+  }
+
+  .audit-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .audit-table tbody tr:hover {
+    background: #FBFDFE;
+  }
+
+  .audit-code {
+    color: var(--teal);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 9px;
+  }
+
+  .audit-detail {
+    display: block;
+    max-width: 280px;
+    overflow: hidden;
+    color: var(--muted);
+    line-height: 1.55;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .audit-result,
+  .audit-privacy-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border-radius: 999px;
+    color: var(--teal);
+    background: var(--teal-soft);
+    font-size: 9px;
+    font-weight: 700;
+  }
+
+  .audit-result[data-result="failure"],
+  .audit-result[data-result="denied"],
+  .audit-privacy-status[data-status="failed"] {
+    color: var(--red);
+    background: #FEF3F2;
+  }
+
+  .audit-privacy-status[data-status="pending"] {
+    color: var(--amber);
+    background: #FFFAEB;
+  }
+
+  .audit-redaction {
+    display: inline-flex;
+    margin-left: 5px;
+    padding: 2px 6px;
+    border: 1px solid rgba(15, 118, 110, 0.18);
+    border-radius: 999px;
+    color: var(--teal);
+    background: var(--paper);
+    font-size: 8px;
+    font-weight: 700;
+  }
+
+  .audit-state {
+    padding: 28px 20px;
+    color: var(--muted);
+    text-align: center;
+  }
+
+  .audit-state strong,
+  .audit-state span {
+    display: block;
+  }
+
+  .audit-state strong {
+    color: var(--ink);
+    font-size: 13px;
+  }
+
+  .audit-state span {
+    margin-top: 5px;
+    font-size: 10px;
+  }
+
+  .audit-error {
+    margin: 14px 20px 0;
+    padding: 10px 12px;
+    border: 1px solid rgba(180, 35, 24, 0.18);
+    border-radius: 9px;
+    color: var(--red);
+    background: #FEF3F2;
+    font-size: 10px;
+  }
+
+  .audit-panel + .audit-panel {
+    margin-top: 0;
+  }
+
+  @media (max-width: 1180px) {
+    .audit-filter-form {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 760px) {
+    .audit-hero,
+    .audit-panel__head {
+      align-items: stretch;
+      flex-direction: column;
+    }
+
+    .audit-summary {
+      width: 100%;
+    }
+
+    .audit-summary__item {
+      flex: 1;
+    }
+
+    .audit-filter-form {
+      grid-template-columns: 1fr;
+    }
+
+    .audit-filter-actions button {
+      flex: 1;
+    }
+  }
+</style>
+
+<div class="audit-page">
+  <section class="audit-hero" aria-labelledby="audit-heading">
+    <div>
+      <span class="eyebrow">可追溯记录</span>
+      <h2 id="audit-heading">审计与隐私请求</h2>
+      <p>
+        查看当前教师权限范围内的操作记录与隐私请求。审计详情已脱敏，
+        生物特征、凭据和图片内容不会在页面中显示。
+      </p>
+    </div>
+    <div class="audit-summary" aria-label="记录数量">
+      <div class="audit-summary__item">
+        <span>审计记录</span>
+        <strong id="audit-row-count">--</strong>
+      </div>
+      <div class="audit-summary__item">
+        <span>隐私请求</span>
+        <strong id="privacy-row-count">--</strong>
+      </div>
+    </div>
+  </section>
+
+  <section class="audit-panel" aria-labelledby="privacy-heading">
+    <div class="audit-panel__head">
+      <div>
+        <h3 id="privacy-heading">隐私请求</h3>
+        <p>仅显示当前教师班级名单中学生的请求。</p>
+      </div>
+      <button class="button button--ghost" id="audit-refresh" type="button">
+        刷新记录
+      </button>
+    </div>
+
+    <div class="audit-error" id="privacy-error" role="alert" hidden>
+      隐私请求加载失败，请稍后重试。
+    </div>
+    <div class="audit-state" id="privacy-loading" role="status" hidden>
+      <strong>正在加载隐私请求</strong>
+      <span>正在核对请求处理状态…</span>
+    </div>
+    <div class="audit-state" id="privacy-empty" hidden>
+      <strong>暂无隐私请求</strong>
+      <span>当前班级名单中没有待展示的隐私请求。</span>
+    </div>
+
+    <div class="audit-table-scroll">
+      <table class="audit-table" id="privacy-request-table">
+        <thead>
+          <tr>
+            <th scope="col">请求编号</th>
+            <th scope="col">学生</th>
+            <th scope="col">请求类型</th>
+            <th scope="col">状态</th>
+            <th scope="col">模板清理</th>
+            <th scope="col">授权撤销</th>
+            <th scope="col">身份清理</th>
+            <th scope="col">令牌清理</th>
+            <th scope="col">申请时间</th>
+            <th scope="col">完成时间</th>
+          </tr>
+        </thead>
+        <tbody id="privacy-table-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="audit-panel" aria-labelledby="audit-log-heading">
+    <div class="audit-panel__head">
+      <div>
+        <h3 id="audit-log-heading">审计日志</h3>
+        <p>按事件、时间、操作者或关键词筛选当前教师可见的记录。</p>
+      </div>
+    </div>
+
+    <form class="audit-filter-form" id="audit-filter-form">
+      <label class="audit-field" for="audit-query">
+        关键词
+        <input
+          id="audit-query"
+          name="q"
+          type="search"
+          maxlength="120"
+          placeholder="事件、资源或详情"
+          autocomplete="off"
+        >
+      </label>
+      <label class="audit-field" for="audit-event-type">
+        事件类型
+        <select id="audit-event-type" name="event_type">
+          <option value="">全部事件</option>
+        </select>
+      </label>
+      <label class="audit-field" for="audit-start-at">
+        开始时间
+        <input id="audit-start-at" name="start_at" type="datetime-local">
+      </label>
+      <label class="audit-field" for="audit-end-at">
+        结束时间
+        <input id="audit-end-at" name="end_at" type="datetime-local">
+      </label>
+      <label class="audit-field" for="audit-actor-id">
+        操作者 ID
+        <input
+          id="audit-actor-id"
+          name="actor_id"
+          type="number"
+          min="1"
+          step="1"
+          inputmode="numeric"
+          placeholder="例如 1"
+        >
+      </label>
+      <div class="audit-filter-actions">
+        <button class="button button--primary" type="submit">筛选</button>
+        <button class="button button--ghost" id="audit-filter-reset" type="reset">
+          清空
+        </button>
+      </div>
+    </form>
+
+    <div class="audit-error" id="audit-error" role="alert" hidden>
+      审计日志加载失败，请稍后重试。
+    </div>
+    <div class="audit-state" id="audit-loading" role="status" hidden>
+      <strong>正在加载审计日志</strong>
+      <span>正在读取脱敏后的操作记录…</span>
+    </div>
+    <div class="audit-state" id="audit-empty" hidden>
+      <strong>没有匹配的审计记录</strong>
+      <span>调整筛选条件后再试。</span>
+    </div>
+
+    <div class="audit-table-scroll">
+      <table class="audit-table" id="audit-table">
+        <thead>
+          <tr>
+            <th scope="col">时间</th>
+            <th scope="col">事件</th>
+            <th scope="col">操作者</th>
+            <th scope="col">资源</th>
+            <th scope="col">结果</th>
+            <th scope="col">请求编号</th>
+            <th scope="col">详情</th>
+            <th scope="col">原图</th>
+          </tr>
+        </thead>
+        <tbody id="audit-table-body"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<script type="module" src="{{ url_for('static', filename='admin/audit.js') }}"></script>
+{% endblock %}
